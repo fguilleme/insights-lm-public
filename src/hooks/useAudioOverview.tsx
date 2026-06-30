@@ -4,6 +4,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 
+export interface GenerateAudioOverviewOptions {
+  notebookId: string;
+  voice?: string;
+  durationMinutes?: number;
+}
+
 export const useAudioOverview = (notebookId?: string) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
@@ -60,12 +66,12 @@ export const useAudioOverview = (notebookId?: string) => {
   }, [notebookId, toast, queryClient]);
 
   const generateAudioOverview = useMutation({
-    mutationFn: async (notebookId: string) => {
+    mutationFn: async ({ notebookId, voice, durationMinutes }: GenerateAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
       
       const { data, error } = await supabase.functions.invoke('generate-audio-overview', {
-        body: { notebookId }
+        body: { notebookId, voice, durationMinutes }
       });
 
       if (error) {
@@ -75,7 +81,7 @@ export const useAudioOverview = (notebookId?: string) => {
 
       return data;
     },
-    onSuccess: (data, notebookId) => {
+    onSuccess: (data, variables) => {
       console.log('Audio generation started successfully:', data);
     },
     onError: (error) => {
@@ -147,7 +153,7 @@ export const useAudioOverview = (notebookId?: string) => {
   };
 
   return {
-    generateAudioOverview: generateAudioOverview.mutate,
+    generateAudioOverview: (options: GenerateAudioOverviewOptions) => generateAudioOverview.mutate(options),
     refreshAudioUrl: (notebookId: string) => refreshAudioUrl.mutate({ notebookId }),
     autoRefreshIfExpired,
     isGenerating: isGenerating || generateAudioOverview.isPending,

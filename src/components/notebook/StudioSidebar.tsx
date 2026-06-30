@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card } from '@/components/ui/card';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -26,6 +28,8 @@ const StudioSidebar = ({
   const [editingNote, setEditingNote] = useState<Note | null>(null);
   const [isCreatingNote, setIsCreatingNote] = useState(false);
   const [audioError, setAudioError] = useState(false);
+  const [selectedVoice, setSelectedVoice] = useState('vivian');
+  const [selectedDuration, setSelectedDuration] = useState('2');
   const {
     notes,
     isLoading,
@@ -126,9 +130,27 @@ const StudioSidebar = ({
     setIsCreatingNote(false);
   };
 
-  const handleGenerateAudio = () => {
+  const voiceOptions = [
+    { value: 'vivian', label: 'Vivian' },
+    { value: 'serena', label: 'Serena' },
+    { value: 'ryan', label: 'Ryan' },
+    { value: 'aiden', label: 'Aiden' },
+    { value: 'uncle_fu', label: 'Uncle Fu' },
+    { value: 'ono_anna', label: 'Ono Anna' },
+    { value: 'sohee', label: 'Sohee' },
+    { value: 'eric', label: 'Eric' },
+    { value: 'dylan', label: 'Dylan' },
+  ];
+
+  const durationOptions = [
+    { value: '2', label: 'Court (~2 min)' },
+    { value: '5', label: '5 min' },
+    { value: '12', label: '12 min' },
+  ];
+
+  const handleGénérerAudio = () => {
     if (notebookId) {
-      generateAudioOverview(notebookId);
+      generateAudioOverview({ notebookId, voice: selectedVoice, durationMinutes: Number(selectedDuration) });
       setAudioError(false);
     }
   };
@@ -137,9 +159,9 @@ const StudioSidebar = ({
     setAudioError(true);
   };
 
-  const handleAudioRetry = () => {
+  const handleAudioRéessayer = () => {
     // Regenerate the audio overview
-    handleGenerateAudio();
+    handleGénérerAudio();
   };
 
   const handleAudioDeleted = () => {
@@ -160,28 +182,28 @@ const StudioSidebar = ({
     if (isAutoRefreshing) {
       return {
         icon: null,
-        text: "Refreshing URL...",
-        description: "Updating audio access"
+        text: "Actualisation de l’URL...",
+        description: "Mise à jour de l’accès audio"
       };
     }
     
     if (currentStatus === 'generating' || isGenerating) {
       return {
         icon: <Loader2 className="h-4 w-4 animate-spin text-blue-600" />,
-        text: "Generating audio...",
-        description: "This may take a few minutes"
+        text: "Génération de l’audio...",
+        description: "Cela peut prendre quelques minutes"
       };
     } else if (currentStatus === 'failed') {
       return {
         icon: <AlertCircle className="h-4 w-4 text-red-600" />,
-        text: "Generation failed",
-        description: "Please try again"
+        text: "La génération a échoué",
+        description: "Veuillez réessayer"
       };
     } else if (currentStatus === 'completed' && hasValidAudio) {
       return {
         icon: <CheckCircle2 className="h-4 w-4 text-green-600" />,
-        text: "Ready to play",
-        description: "Audio overview available"
+        text: "Prêt à écouter",
+        description: "Résumé audio disponible"
       };
     }
     return null;
@@ -219,19 +241,19 @@ const StudioSidebar = ({
       <div className="p-4 border-b border-gray-200 flex-shrink-0">
         <h2 className="text-lg font-medium text-gray-900 mb-4">Studio</h2>
         
-        {/* Audio Overview */}
+        {/* Résumé audio */}
         <Card className="p-4 mb-4 border border-gray-200">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="font-medium text-gray-900">Audio Overview</h3>
+            <h3 className="font-medium text-gray-900">Résumé audio</h3>
           </div>
 
           {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing ? <AudioPlayer 
               audioUrl={notebook.audio_overview_url} 
-              title="Deep Dive Conversation" 
+              title="Conversation approfondie" 
               notebookId={notebookId} 
               expiresAt={notebook.audio_url_expires_at} 
               onError={handleAudioError} 
-              onRetry={handleAudioRetry} 
+              onRéessayer={handleAudioRéessayer} 
               onDeleted={handleAudioDeleted}
               onUrlRefresh={handleUrlRefresh}
             /> : <Card className="p-3 border border-gray-200">
@@ -243,8 +265,8 @@ const StudioSidebar = ({
                     </svg>
                   </div>
                   <div className="flex-1">
-                    <h4 className="font-medium text-gray-900">Deep Dive conversation</h4>
-                    <p className="text-sm text-gray-600">Two hosts</p>
+                    <h4 className="font-medium text-gray-900">Conversation approfondie</h4>
+                    <p className="text-sm text-gray-600">Deux voix</p>
                   </div>
                 </div>}
               
@@ -261,20 +283,45 @@ const StudioSidebar = ({
               {audioError && <div className="flex items-center space-x-2 mb-3 p-2 bg-red-50 rounded-md">
                   <AlertCircle className="h-4 w-4 text-red-600" />
                   <div className="flex-1">
-                    <p className="text-sm text-red-600">Audio unavailable</p>
+                    <p className="text-sm text-red-600">Audio indisponible</p>
                   </div>
-                  <Button size="sm" variant="outline" onClick={handleAudioRetry} className="text-red-600 border-red-300 hover:bg-red-50">
+                  <Button size="sm" variant="outline" onClick={handleAudioRéessayer} className="text-red-600 border-red-300 hover:bg-red-50">
                     <RefreshCw className="h-4 w-4 mr-1" />
-                    Retry
+                    Réessayer
                   </Button>
                 </div>}
               
+              {currentStatus !== 'generating' && !isGenerating && !isAutoRefreshing && <div className="mb-3 grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="audio-voice-select" className="text-xs font-medium text-gray-700">Voix</Label>
+                  <Select value={selectedVoice} onValueChange={setSelectedVoice} disabled={!hasProcessedSource}>
+                    <SelectTrigger id="audio-voice-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Choisir une voix" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="audio-duration-select" className="text-xs font-medium text-gray-700">Durée</Label>
+                  <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource}>
+                    <SelectTrigger id="audio-duration-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Durée" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {durationOptions.map(duration => <SelectItem key={duration.value} value={duration.value}>{duration.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>}
+
               <div className="flex space-x-2">
-                <Button size="sm" onClick={handleGenerateAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="flex-1 text-white bg-slate-900 hover:bg-slate-800">
+                <Button size="sm" onClick={handleGénérerAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="flex-1 text-white bg-slate-900 hover:bg-slate-800">
                   {isGenerating || currentStatus === 'generating' ? <>
                       <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      Generating...
-                    </> : 'Generate'}
+                      Génération...
+                    </> : 'Générer'}
                 </Button>
               </div>
             </Card>}
@@ -289,7 +336,7 @@ const StudioSidebar = ({
           
           <Button variant="outline" size="sm" className="w-full mb-4" onClick={handleCreateNote}>
             <Plus className="h-4 w-4 mr-2" />
-            Add note
+            Ajouter une note
           </Button>
         </div>
       </div>
@@ -298,7 +345,7 @@ const StudioSidebar = ({
       <ScrollArea className="flex-1 h-full">
         <div className="p-4">
           {isLoading ? <div className="text-center py-8">
-              <p className="text-sm text-gray-600">Loading notes...</p>
+              <p className="text-sm text-gray-600">Chargement des notes...</p>
             </div> : notes && notes.length > 0 ? <div className="space-y-3">
               {notes.map(note => <Card key={note.id} className="p-3 border border-gray-200 hover:bg-gray-50 cursor-pointer" onClick={() => handleEditNote(note)}>
                   <div className="flex items-start justify-between">
@@ -306,7 +353,7 @@ const StudioSidebar = ({
                       <div className="flex items-center space-x-2 mb-1">
                         {note.source_type === 'ai_response' ? <Bot className="h-3 w-3 text-blue-600" /> : <User className="h-3 w-3 text-gray-600" />}
                         <span className="text-xs text-gray-500 uppercase">
-                          {note.source_type === 'ai_response' ? 'AI Response' : 'Note'}
+                          {note.source_type === 'ai_response' ? 'Réponse IA' : 'Note'}
                         </span>
                       </div>
                       <h4 className="font-medium text-gray-900 truncate">{note.title}</h4>
@@ -326,9 +373,9 @@ const StudioSidebar = ({
               <div className="w-16 h-16 bg-gray-200 rounded-lg mx-auto mb-4 flex items-center justify-center">
                 <span className="text-gray-400 text-2xl">📄</span>
               </div>
-              <h3 className="text-lg font-medium text-gray-900 mb-2">Saved notes will appear here</h3>
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Les notes enregistrées apparaîtront ici</h3>
               <p className="text-sm text-gray-600">
-                Save a chat message to create a new note, or click Add note above.
+                Save a chat message to create a new note, or click Ajouter une note above.
               </p>
             </div>}
         </div>

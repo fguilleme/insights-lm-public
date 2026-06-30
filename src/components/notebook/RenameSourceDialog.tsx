@@ -30,7 +30,7 @@ const RenameSourceDialog = ({ open, onOpenChange, source, notebookId }: RenameSo
     }
   }, [source, open]);
 
-  const handleSave = async () => {
+  const handleEnregistrer = async () => {
     if (!source || !title.trim()) return;
 
     await updateSource({
@@ -42,7 +42,7 @@ const RenameSourceDialog = ({ open, onOpenChange, source, notebookId }: RenameSo
     setTitle('');
   };
 
-  const handleCancel = () => {
+  const handleAnnuler = () => {
     onOpenChange(false);
     setTitle('');
   };
@@ -51,31 +51,31 @@ const RenameSourceDialog = ({ open, onOpenChange, source, notebookId }: RenameSo
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
-          <DialogTitle>Rename {source?.title}?</DialogTitle>
+          <DialogTitle>Renommer {source?.title} ?</DialogTitle>
           <DialogDescription>
-            Enter a new name for this source.
+            Saisissez un nouveau nom pour cette source.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
-            <Label htmlFor="source-name">Source Name *</Label>
+            <Label htmlFor="source-name">Nom de la source *</Label>
             <Input
               id="source-name"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Enter source name"
+              placeholder="Saisir le nom de la source"
             />
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={handleCancel}>
-            Cancel
+          <Button variant="outline" onClick={handleAnnuler}>
+            Annuler
           </Button>
           <Button 
-            onClick={handleSave}
+            onClick={handleEnregistrer}
             disabled={!title.trim() || isUpdating}
           >
-            {isUpdating ? 'Saving...' : 'Save'}
+            {isUpdating ? 'Enregistrement...' : 'Enregistrer'}
           </Button>
         </DialogFooter>
       </DialogContent>

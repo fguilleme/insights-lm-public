@@ -43,7 +43,12 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId } = await req.json()
+    const { notebookId, voice, durationMinutes } = await req.json()
+    const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
+    const selectedVoice = typeof voice === 'string' && allowedVoices.has(voice) ? voice : 'vivian'
+    const allowedDurations = new Set([2, 5, 12])
+    const parsedDuration = Number(durationMinutes)
+    const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
     
     if (!notebookId) {
       return new Response(
@@ -103,7 +108,7 @@ serve(async (req) => {
       )
     }
 
-    console.log('Starting audio overview generation for notebook:', notebookId)
+    console.log('Starting audio overview generation for notebook:', notebookId, 'with voice:', selectedVoice, 'and duration:', selectedDurationMinutes)
 
     // Start the background task without awaiting
     EdgeRuntime.waitUntil(
@@ -118,6 +123,8 @@ serve(async (req) => {
             },
             body: JSON.stringify({
               notebook_id: notebookId,
+              voice: selectedVoice,
+              duration_minutes: selectedDurationMinutes,
               callback_url: `${supabaseUrl}/functions/v1/audio-generation-callback`
             })
           })

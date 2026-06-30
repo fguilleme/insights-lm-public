@@ -10,10 +10,10 @@ const EmptyDashboard = () => {
     isCreating
   } = useNotebooks();
   const handleCreateNotebook = () => {
-    console.log('Create notebook button clicked');
+    console.log('Créer un carnet button clicked');
     console.log('isCreating:', isCreating);
     createNotebook({
-      title: 'Untitled notebook',
+      title: 'Carnet sans titre',
       description: ''
     }, {
       onSuccess: data => {
@@ -27,8 +27,8 @@ const EmptyDashboard = () => {
   };
   return <div className="text-center py-16">
       <div className="mb-12">
-        <h2 className="text-3xl font-medium text-gray-900 mb-4">Create your first notebook</h2>
-        <p className="text-lg text-gray-600 max-w-2xl mx-auto">InsightsLM is an AI-powered research and writing assistant that works best with the sources you upload</p>
+        <h2 className="text-3xl font-medium text-gray-900 mb-4">Créer votre premier carnet</h2>
+        <p className="text-lg text-gray-600 max-w-2xl mx-auto">InsightsLM est un assistant de recherche et d’écriture qui fonctionne avec les sources que vous ajoutez</p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 max-w-4xl mx-auto mb-12">
@@ -37,15 +37,15 @@ const EmptyDashboard = () => {
             <FileText className="h-6 w-6 text-blue-600" />
           </div>
           <h3 className="text-lg font-medium text-gray-900 mb-2">PDFs</h3>
-          <p className="text-gray-600">Upload research papers, reports, and documents</p>
+          <p className="text-gray-600">Ajoutez des articles, rapports et documents</p>
         </div>
 
         <div className="bg-white rounded-lg border border-gray-200 p-6 text-center">
           <div className="w-12 h-12 bg-green-100 rounded-lg mx-auto mb-4 flex items-center justify-center">
             <Globe className="h-6 w-6 text-green-600" />
           </div>
-          <h3 className="text-lg font-medium text-gray-900 mb-2">Websites</h3>
-          <p className="text-gray-600">Add web pages and online articles as sources</p>
+          <h3 className="text-lg font-medium text-gray-900 mb-2">Sites web</h3>
+          <p className="text-gray-600">Ajoutez des pages web et des articles en ligne comme sources</p>
         </div>
 
         <div className="bg-white rounded-lg border border-gray-200 p-6 text-center">
@@ -53,13 +53,13 @@ const EmptyDashboard = () => {
             <Video className="h-6 w-6 text-purple-600" />
           </div>
           <h3 className="text-lg font-medium text-gray-900 mb-2">Audio</h3>
-          <p className="text-gray-600">Include multimedia content in your research</p>
+          <p className="text-gray-600">Incluez du contenu audio ou multimédia dans vos recherches</p>
         </div>
       </div>
 
       <Button onClick={handleCreateNotebook} size="lg" className="bg-blue-600 hover:bg-blue-700" disabled={isCreating}>
         <Upload className="h-5 w-5 mr-2" />
-        {isCreating ? 'Creating...' : 'Create notebook'}
+        {isCreating ? 'Création...' : 'Créer un carnet'}
       </Button>
     </div>;
 };

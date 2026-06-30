@@ -91,7 +91,7 @@ const AddSourcesDialog = ({
       console.log('Starting file processing for:', file.name, 'source:', sourceId);
       const fileType = file.type.includes('pdf') ? 'pdf' : file.type.includes('audio') ? 'audio' : 'text';
 
-      // Update status to uploading
+      // Update status à envoyering
       updateSource({
         sourceId,
         updates: {
@@ -102,7 +102,7 @@ const AddSourcesDialog = ({
       // Upload the file
       const filePath = await uploadFile(file, notebookId, sourceId);
       if (!filePath) {
-        throw new Error('File upload failed - no file path returned');
+        throw new Erreur('File upload failed - no file path returned');
       }
       console.log('File uploaded successfully:', filePath);
 
@@ -130,8 +130,8 @@ const AddSourcesDialog = ({
           sourceType: fileType
         });
         console.log('Document processing completed for:', sourceId);
-      } catch (processingError) {
-        console.error('Document processing failed:', processingError);
+      } catch (processingErreur) {
+        console.error('Document processing failed:', processingErreur);
 
         // Update to completed with basic info if processing fails
         updateSource({
@@ -157,7 +157,7 @@ const AddSourcesDialog = ({
   const handleFileUpload = async (files: File[]) => {
     if (!notebookId) {
       toast({
-        title: "Error",
+        title: "Erreur",
         description: "No notebook selected",
         variant: "destructive"
       });
@@ -225,7 +225,7 @@ const AddSourcesDialog = ({
 
       // Step 4: Show success toast
       toast({
-        title: "Files Added",
+        title: "Fichiers ajoutés",
         description: `${files.length} file${files.length > 1 ? 's' : ''} added and processing started`
       });
 
@@ -244,18 +244,18 @@ const AddSourcesDialog = ({
 
         if (failed > 0) {
           toast({
-            title: "Processing Issues",
+            title: "Problèmes de traitement",
             description: `${failed} file${failed > 1 ? 's' : ''} had processing issues. Check the sources list for details.`,
             variant: "destructive"
           });
         }
       });
     } catch (error) {
-      console.error('Error creating sources:', error);
+      console.error('Erreur creating sources:', error);
       setIsLocallyProcessing(false);
       toast({
-        title: "Error",
-        description: "Failed to add files. Please try again.",
+        title: "Erreur",
+        description: "Impossible d’ajouter les fichiers. Veuillez réessayer.",
         variant: "destructive"
       });
     }
@@ -296,14 +296,14 @@ const AddSourcesDialog = ({
       }
 
       toast({
-        title: "Success",
-        description: "Text has been added and sent for processing"
+        title: "Succès",
+        description: "Le texte a été ajouté et envoyé au traitement"
       });
     } catch (error) {
-      console.error('Error adding text source:', error);
+      console.error('Erreur adding text source:', error);
       toast({
-        title: "Error",
-        description: "Failed to add text source",
+        title: "Erreur",
+        description: "Impossible d’ajouter la source texte",
         variant: "destructive"
       });
     } finally {
@@ -323,7 +323,7 @@ const AddSourcesDialog = ({
       // Create the first source immediately (this will trigger generation if it's the first source)
       const firstSource = await addSourceAsync({
         notebookId,
-        title: `Website 1: ${urls[0]}`,
+        title: `Site web 1 : ${urls[0]}`,
         type: 'website',
         url: urls[0],
         processing_status: 'processing',
@@ -346,7 +346,7 @@ const AddSourcesDialog = ({
         remainingSources = await Promise.all(urls.slice(1).map(async (url, index) => {
           return await addSourceAsync({
             notebookId,
-            title: `Website ${index + 2}: ${url}`,
+            title: `Site web ${index + 2} : ${url}`,
             type: 'website',
             url,
             processing_status: 'processing',
@@ -379,16 +379,16 @@ const AddSourcesDialog = ({
       }
 
       toast({
-        title: "Success",
+        title: "Succès",
         description: `${urls.length} website${urls.length > 1 ? 's' : ''} added and sent for processing`
       });
 
       onOpenChange(false);
     } catch (error) {
-      console.error('Error adding multiple websites:', error);
+      console.error('Erreur adding multiple websites:', error);
       toast({
-        title: "Error",
-        description: "Failed to add websites",
+        title: "Erreur",
+        description: "Impossible d’ajouter les sites web",
         variant: "destructive"
       });
     } finally {
@@ -418,10 +418,10 @@ const AddSourcesDialog = ({
 
           <div className="space-y-6">
             <div>
-              <h2 className="text-xl font-medium mb-2">Add sources</h2>
-              <p className="text-gray-600 text-sm mb-1">Sources let InsightsLM base its responses on the information that matters most to you.</p>
+              <h2 className="text-xl font-medium mb-2">Ajouter des sources</h2>
+              <p className="text-gray-600 text-sm mb-1">Les sources permettent à InsightsLM de fonder ses réponses sur les informations qui comptent pour vous.</p>
               <p className="text-gray-500 text-xs">
-                (Examples: marketing plans, course reading, research notes, meeting transcripts, sales documents, etc.)
+                (Exemples : plans marketing, lectures de cours, notes de recherche, transcriptions de réunion, documents commerciaux, etc.)
               </p>
             </div>
 
@@ -441,28 +441,28 @@ const AddSourcesDialog = ({
                 </div>
                 <div>
                   <h3 className="font-medium text-gray-900 mb-2">
-                    {isProcessingFiles ? 'Processing files...' : 'Upload sources'}
+                    {isProcessingFiles ? 'Traitement des fichiers...' : 'Ajouter des sources'}
                   </h3>
                   <p className="text-gray-600 text-sm">
                     {isProcessingFiles ? (
-                      'Please wait while we process your files'
+                      'Veuillez patienter pendant le traitement de vos fichiers'
                     ) : (
                       <>
-                        Drag & drop or{' '}
+                        Glissez-déposez ou{' '}
                         <button 
                           className="text-blue-600 hover:underline" 
                           onClick={() => document.getElementById('file-upload')?.click()}
                           disabled={isProcessingFiles}
                         >
-                          choose file
+                          choisissez un fichier
                         </button>{' '}
-                        to upload
+                        à envoyer
                       </>
                     )}
                   </p>
                 </div>
                 <p className="text-xs text-gray-500">
-                  Supported file types: PDF, txt, Markdown, Audio (e.g. mp3)
+                  Types de fichiers pris en charge : PDF, txt, Markdown, audio (ex. mp3)
                 </p>
                 <input
                   id="file-upload"
@@ -485,8 +485,8 @@ const AddSourcesDialog = ({
                 disabled={isProcessingFiles}
               >
                 <Link className="h-6 w-6 text-green-600" />
-                <span className="font-medium">Link - Website</span>
-                <span className="text-sm text-gray-500">Multiple URLs at once</span>
+                <span className="font-medium">Lien - Site web</span>
+                <span className="text-sm text-gray-500">Plusieurs URL à la fois</span>
               </Button>
 
               <Button
@@ -496,8 +496,8 @@ const AddSourcesDialog = ({
                 disabled={isProcessingFiles}
               >
                 <Copy className="h-6 w-6 text-purple-600" />
-                <span className="font-medium">Paste Text - Copied Text</span>
-                <span className="text-sm text-gray-500">Add copied content</span>
+                <span className="font-medium">Coller du texte</span>
+                <span className="text-sm text-gray-500">Ajouter du contenu copié</span>
               </Button>
             </div>
           </div>
