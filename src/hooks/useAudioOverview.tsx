@@ -6,6 +6,10 @@ import { useToast } from '@/hooks/use-toast';
 
 export interface GenerateAudioOverviewOptions {
   notebookId: string;
+  speakerMode?: 'one' | 'two';
+  speaker1Voice?: string;
+  speaker2Voice?: string;
+  // Backwards compatibility with older callers.
   voice?: string;
   durationMinutes?: number;
 }
@@ -66,12 +70,19 @@ export const useAudioOverview = (notebookId?: string) => {
   }, [notebookId, toast, queryClient]);
 
   const generateAudioOverview = useMutation({
-    mutationFn: async ({ notebookId, voice, durationMinutes }: GenerateAudioOverviewOptions) => {
+    mutationFn: async ({ notebookId, voice, speakerMode, speaker1Voice, speaker2Voice, durationMinutes }: GenerateAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
       
       const { data, error } = await supabase.functions.invoke('generate-audio-overview', {
-        body: { notebookId, voice, durationMinutes }
+        body: {
+          notebookId,
+          voice,
+          speakerMode,
+          speaker1Voice,
+          speaker2Voice,
+          durationMinutes
+        }
       });
 
       if (error) {

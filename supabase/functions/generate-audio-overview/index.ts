@@ -43,9 +43,13 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, voice, durationMinutes } = await req.json()
+    const { notebookId, voice, durationMinutes, speakerMode, speaker1Voice, speaker2Voice } = await req.json()
     const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
-    const selectedVoice = typeof voice === 'string' && allowedVoices.has(voice) ? voice : 'vivian'
+    const selectedSpeakerMode = speakerMode === 'two' ? 'two' : 'one'
+    const pickVoice = (candidate: unknown, fallback: string) =>
+      typeof candidate === 'string' && allowedVoices.has(candidate) ? candidate : fallback
+    const selectedVoice1 = pickVoice(speaker1Voice || voice, 'vivian')
+    const selectedVoice2 = pickVoice(speaker2Voice, selectedVoice1 === 'serena' ? 'vivian' : 'serena')
     const allowedDurations = new Set([2, 5, 12])
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
@@ -108,7 +112,7 @@ serve(async (req) => {
       )
     }
 
-    console.log('Starting audio overview generation for notebook:', notebookId, 'with voice:', selectedVoice, 'and duration:', selectedDurationMinutes)
+    console.log('Starting audio overview generation for notebook:', notebookId, 'with mode:', selectedSpeakerMode, 'voices:', selectedVoice1, selectedVoice2, 'and duration:', selectedDurationMinutes)
 
     // Start the background task without awaiting
     EdgeRuntime.waitUntil(
@@ -123,7 +127,12 @@ serve(async (req) => {
             },
             body: JSON.stringify({
               notebook_id: notebookId,
-              voice: selectedVoice,
+              voice: selectedVoice1,
+              speaker_mode: selectedSpeakerMode,
+              speaker_1_voice: selectedVoice1,
+              speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
+              speaker_1_label: selectedSpeakerMode === 'two' ? 'Locuteur 1' : 'Narrateur',
+              speaker_2_label: 'Locuteur 2',
               duration_minutes: selectedDurationMinutes,
               callback_url: `${supabaseUrl}/functions/v1/audio-generation-callback`
             })
@@ -141,7 +150,7 @@ serve(async (req) => {
           } else {
             console.log('Audio generation webhook called successfully for notebook:', notebookId)
           }
-        } catch (error) {
+        } catch (error: any) {
           console.error('Background audio generation error:', error)
           
           // Update status to failed
@@ -166,11 +175,11 @@ serve(async (req) => {
       }
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error in generate-audio-overview:', error)
     return new Response(
       JSON.stringify({ 
-        error: error.message || 'Failed to start audio generation' 
+        error: error?.message || 'Failed to start audio generation' 
       }),
       { 
         status: 500, 

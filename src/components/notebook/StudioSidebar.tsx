@@ -28,7 +28,9 @@ const StudioSidebar = ({
   const [editingNote, setEditingNote] = useState<Note | null>(null);
   const [isCreatingNote, setIsCreatingNote] = useState(false);
   const [audioError, setAudioError] = useState(false);
-  const [selectedVoice, setSelectedVoice] = useState('vivian');
+  const [speakerMode, setSpeakerMode] = useState<'one' | 'two'>('one');
+  const [selectedVoice1, setSelectedVoice1] = useState('vivian');
+  const [selectedVoice2, setSelectedVoice2] = useState('serena');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const {
     notes,
@@ -148,9 +150,22 @@ const StudioSidebar = ({
     { value: '12', label: '12 min' },
   ];
 
+  useEffect(() => {
+    if (speakerMode === 'two' && selectedVoice2 === selectedVoice1) {
+      const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
+      if (fallback) setSelectedVoice2(fallback);
+    }
+  }, [speakerMode, selectedVoice1, selectedVoice2]);
+
   const handleGénérerAudio = () => {
     if (notebookId) {
-      generateAudioOverview({ notebookId, voice: selectedVoice, durationMinutes: Number(selectedDuration) });
+      generateAudioOverview({
+        notebookId,
+        speakerMode,
+        speaker1Voice: selectedVoice1,
+        speaker2Voice: selectedVoice2,
+        durationMinutes: Number(selectedDuration)
+      });
       setAudioError(false);
     }
   };
@@ -249,11 +264,11 @@ const StudioSidebar = ({
 
           {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing ? <AudioPlayer 
               audioUrl={notebook.audio_overview_url} 
-              title="Conversation approfondie" 
+              title={speakerMode === 'two' ? 'Conversation à deux voix' : 'Narration à une voix'} 
               notebookId={notebookId} 
               expiresAt={notebook.audio_url_expires_at} 
               onError={handleAudioError} 
-              onRéessayer={handleAudioRéessayer} 
+              onRetry={handleAudioRéessayer} 
               onDeleted={handleAudioDeleted}
               onUrlRefresh={handleUrlRefresh}
             /> : <Card className="p-3 border border-gray-200">
@@ -265,8 +280,8 @@ const StudioSidebar = ({
                     </svg>
                   </div>
                   <div className="flex-1">
-                    <h4 className="font-medium text-gray-900">Conversation approfondie</h4>
-                    <p className="text-sm text-gray-600">Deux voix</p>
+                    <h4 className="font-medium text-gray-900">{speakerMode === 'two' ? 'Conversation à deux voix' : 'Narration à une voix'}</h4>
+                    <p className="text-sm text-gray-600">{speakerMode === 'two' ? 'Dialogue entre deux locuteurs' : 'Monologue guidé par une seule voix'}</p>
                   </div>
                 </div>}
               
@@ -291,18 +306,46 @@ const StudioSidebar = ({
                   </Button>
                 </div>}
               
-              {currentStatus !== 'generating' && !isGenerating && !isAutoRefreshing && <div className="mb-3 grid grid-cols-2 gap-3">
+              {currentStatus !== 'generating' && !isGenerating && !isAutoRefreshing && <div className="mb-3 space-y-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="audio-voice-select" className="text-xs font-medium text-gray-700">Voix</Label>
-                  <Select value={selectedVoice} onValueChange={setSelectedVoice} disabled={!hasProcessedSource}>
-                    <SelectTrigger id="audio-voice-select" className="h-9 bg-white">
-                      <SelectValue placeholder="Choisir une voix" />
+                  <Label htmlFor="audio-speaker-mode" className="text-xs font-medium text-gray-700">Locuteurs</Label>
+                  <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource}>
+                    <SelectTrigger id="audio-speaker-mode" className="h-9 bg-white">
+                      <SelectValue placeholder="Choisir le nombre de locuteurs" />
                     </SelectTrigger>
                     <SelectContent>
-                      {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                      <SelectItem value="one">1 locuteur</SelectItem>
+                      <SelectItem value="two">2 locuteurs</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+
+                <div className={`grid gap-3 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="audio-voice-1-select" className="text-xs font-medium text-gray-700">{speakerMode === 'two' ? 'Voix du locuteur 1' : 'Voix'}</Label>
+                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource}>
+                      <SelectTrigger id="audio-voice-1-select" className="h-9 bg-white">
+                        <SelectValue placeholder="Choisir une voix" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {speakerMode === 'two' && <div className="space-y-1.5">
+                    <Label htmlFor="audio-voice-2-select" className="text-xs font-medium text-gray-700">Voix du locuteur 2</Label>
+                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource}>
+                      <SelectTrigger id="audio-voice-2-select" className="h-9 bg-white">
+                        <SelectValue placeholder="Choisir une deuxième voix" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>}
+                </div>
+
                 <div className="space-y-1.5">
                   <Label htmlFor="audio-duration-select" className="text-xs font-medium text-gray-700">Durée</Label>
                   <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource}>
