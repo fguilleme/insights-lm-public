@@ -29,6 +29,15 @@ export const useSources = (notebookId?: string) => {
       return data;
     },
     enabled: !!notebookId,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => {
+      const currentSources = (query.state.data as any[] | undefined) || [];
+      const hasActiveProcessing = currentSources.some(source =>
+        ['uploading', 'processing', 'pending'].includes(source?.processing_status)
+      );
+      return hasActiveProcessing ? 5000 : false;
+    },
+    refetchIntervalInBackground: true,
   });
 
   // Set up Realtime subscription for sources table
@@ -83,6 +92,10 @@ export const useSources = (notebookId?: string) => {
                 return oldSources;
             }
           });
+
+          // Keep the notebook list in sync too, so the page/header updates when
+          // transcription completion changes related notebook state.
+          queryClient.invalidateQueries({ queryKey: ['notebooks', user.id] });
         }
       )
       .subscribe((status) => {
