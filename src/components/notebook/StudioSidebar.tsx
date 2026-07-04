@@ -4,9 +4,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card } from '@/components/ui/card';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video } from 'lucide-react';
 import { useNotes, Note } from '@/hooks/useNotes';
 import { useAudioOverview } from '@/hooks/useAudioOverview';
+import { useVideoOverview } from '@/hooks/useVideoOverview';
 import { useNotebooks } from '@/hooks/useNotebooks';
 import { useSources } from '@/hooks/useSources';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,6 +33,9 @@ const StudioSidebar = ({
   const [selectedVoice1, setSelectedVoice1] = useState('vivian');
   const [selectedVoice2, setSelectedVoice2] = useState('serena');
   const [selectedDuration, setSelectedDuration] = useState('2');
+  const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
+  const [selectedVideoAspect, setSelectedVideoAspect] = useState<'landscape' | 'portrait'>('landscape');
+  const [selectedVideoInterval, setSelectedVideoInterval] = useState('8');
   const {
     notes,
     isLoading,
@@ -57,10 +61,18 @@ const StudioSidebar = ({
     generationStatus,
     checkAudioExpiry
   } = useAudioOverview(notebookId);
+  const {
+    generateVideoOverview,
+    isGeneratingVideo,
+    videoGenerationStatus,
+    checkVideoExpiry
+  } = useVideoOverview(notebookId);
   const queryClient = useQueryClient();
   const notebook = notebooks?.find(n => n.id === notebookId);
   const hasValidAudio = notebook?.audio_overview_url && !checkAudioExpiry(notebook.audio_url_expires_at);
+  const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const currentStatus = generationStatus || notebook?.audio_overview_generation_status;
+  const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   
   // Check if at least one source has been successfully processed
   const hasProcessedSource = sources?.some(source => source.processing_status === 'completed') || false;
@@ -150,6 +162,28 @@ const StudioSidebar = ({
     { value: '12', label: '12 min' },
   ];
 
+  const videoStyleOptions = [
+    { value: 'illustration', label: 'Illustration éditoriale' },
+    { value: 'realistic', label: 'Réaliste' },
+    { value: 'manga', label: 'Manga' },
+    { value: 'bd_franco_belge', label: 'BD franco-belge' },
+    { value: 'comics', label: 'Comics' },
+    { value: 'noir', label: 'Roman graphique noir' },
+    { value: 'watercolor', label: 'Aquarelle' },
+    { value: 'minimal', label: 'Minimaliste' },
+  ];
+
+  const videoAspectOptions = [
+    { value: 'landscape', label: 'Paysage 16:9' },
+    { value: 'portrait', label: 'Portrait TikTok 9:16' },
+  ];
+
+  const videoIntervalOptions = [
+    { value: '5', label: 'Toutes les 5 s' },
+    { value: '8', label: 'Toutes les 8 s' },
+    { value: '10', label: 'Toutes les 10 s' },
+  ];
+
   useEffect(() => {
     if (speakerMode === 'two' && selectedVoice2 === selectedVoice1) {
       const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
@@ -167,6 +201,17 @@ const StudioSidebar = ({
         durationMinutes: Number(selectedDuration)
       });
       setAudioError(false);
+    }
+  };
+
+  const handleGénérerVideo = () => {
+    if (notebookId) {
+      generateVideoOverview({
+        notebookId,
+        style: selectedVideoStyle,
+        aspect: selectedVideoAspect,
+        intervalSeconds: Number(selectedVideoInterval)
+      });
     }
   };
 
@@ -219,6 +264,29 @@ const StudioSidebar = ({
         icon: <CheckCircle2 className="h-4 w-4 text-green-600" />,
         text: "Prêt à écouter",
         description: "Résumé audio disponible"
+      };
+    }
+    return null;
+  };
+
+  const getVideoStatusDisplay = () => {
+    if (currentVideoStatus === 'generating' || isGeneratingVideo) {
+      return {
+        icon: <Loader2 className="h-4 w-4 animate-spin text-blue-600" />,
+        text: "Génération de la vidéo...",
+        description: "Création des illustrations et montage MP4"
+      };
+    } else if (currentVideoStatus === 'failed') {
+      return {
+        icon: <AlertCircle className="h-4 w-4 text-red-600" />,
+        text: "La génération vidéo a échoué",
+        description: "Veuillez réessayer"
+      };
+    } else if (currentVideoStatus === 'completed' && hasValidVideo) {
+      return {
+        icon: <CheckCircle2 className="h-4 w-4 text-green-600" />,
+        text: "Vidéo prête",
+        description: "MP4 illustré disponible"
       };
     }
     return null;
@@ -367,6 +435,91 @@ const StudioSidebar = ({
                     </> : 'Générer'}
                 </Button>
               </div>
+            </Card>}
+        </Card>
+
+        {/* Vidéo illustrée */}
+        <Card className="p-4 mb-4 border border-gray-200">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-medium text-gray-900">Vidéo illustrée</h3>
+          </div>
+
+          {hasValidVideo ? <div className="space-y-3">
+              <video
+                src={notebook.video_overview_url}
+                controls
+                className={`w-full rounded-md bg-black ${notebook.video_overview_aspect === 'portrait' ? 'max-h-[420px]' : ''}`}
+              />
+              <p className="text-xs text-gray-600">
+                Style : {videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
+              </p>
+            </div> : <Card className="p-3 border border-gray-200">
+              <div className="flex items-center space-x-3 mb-3">
+                <div className="w-8 h-8 rounded flex items-center justify-center">
+                  <Video className="h-5 w-5 text-slate-900" />
+                </div>
+                <div className="flex-1">
+                  <h4 className="font-medium text-gray-900">Créer une vidéo avec illustrations</h4>
+                  <p className="text-sm text-gray-600">Une image cohérente toutes les 5 à 10 secondes, avec l’audio existant.</p>
+                </div>
+              </div>
+
+              {getVideoStatusDisplay() && <div className="flex items-center space-x-2 mb-3 p-2 rounded-md bg-transparent">
+                {getVideoStatusDisplay()!.icon}
+                <div className="flex-1">
+                  <p className="text-sm font-medium text-slate-900">{getVideoStatusDisplay()!.text}</p>
+                  <p className="text-xs text-slate-900">{getVideoStatusDisplay()!.description}</p>
+                </div>
+              </div>}
+
+              <div className="mb-3 space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="video-style-select" className="text-xs font-medium text-gray-700">Style</Label>
+                  <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
+                    <SelectTrigger id="video-style-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Style d’illustration" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="video-aspect-select" className="text-xs font-medium text-gray-700">Format</Label>
+                    <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
+                      <SelectTrigger id="video-aspect-select" className="h-9 bg-white">
+                        <SelectValue placeholder="Format" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {videoAspectOptions.map(aspect => <SelectItem key={aspect.value} value={aspect.value}>{aspect.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="video-interval-select" className="text-xs font-medium text-gray-700">Cadence</Label>
+                    <Select value={selectedVideoInterval} onValueChange={setSelectedVideoInterval} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
+                      <SelectTrigger id="video-interval-select" className="h-9 bg-white">
+                        <SelectValue placeholder="Cadence" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {videoIntervalOptions.map(interval => <SelectItem key={interval.value} value={interval.value}>{interval.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </div>
+
+              <Button size="sm" onClick={handleGénérerVideo} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">
+                {isGeneratingVideo || currentVideoStatus === 'generating' ? <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Génération vidéo...
+                </> : 'Générer la vidéo'}
+              </Button>
+
+              {!hasValidAudio && <p className="text-xs text-gray-500 mt-2">Génère d’abord un résumé audio pour créer la vidéo.</p>}
             </Card>}
         </Card>
 
