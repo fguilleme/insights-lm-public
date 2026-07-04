@@ -56,9 +56,18 @@ serve(async (req) => {
     const aspect = allowedAspects.has(body.aspect) ? body.aspect : 'landscape'
     const parsedInterval = Number(body.intervalSeconds)
     const intervalSeconds = allowedIntervals.has(parsedInterval) ? parsedInterval : 8
+    const audioSource = body.audioSource === 'upload' ? 'upload' : 'generated'
+    const importedAudioPath = typeof body.audioPath === 'string' ? body.audioPath : ''
 
     if (!notebookId) {
       return new Response(JSON.stringify({ error: 'Notebook ID is required' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    if (audioSource === 'upload' && !importedAudioPath.startsWith(`${notebookId}/imported-video-audio/`)) {
+      return new Response(JSON.stringify({ error: 'Invalid imported audio path' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
@@ -100,13 +109,13 @@ serve(async (req) => {
 
     EdgeRuntime.waitUntil((async () => {
       try {
-        const audioPath = `${notebookId}/tts`
+        const audioPath = audioSource === 'upload' ? importedAudioPath : `${notebookId}/tts`
         const { data: audioSigned, error: audioSignError } = await supabase.storage
           .from('audio')
           .createSignedUrl(audioPath, 3600)
 
         if (audioSignError || !audioSigned?.signedUrl) {
-          throw new Error(`Unable to sign audio URL: ${audioSignError?.message || 'missing signed URL'}`)
+          throw new Error(`Unable to sign ${audioSource} audio URL: ${audioSignError?.message || 'missing signed URL'}`)
         }
 
         const publicAudioUrl = audioSigned.signedUrl

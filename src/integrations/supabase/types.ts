@@ -53,6 +53,12 @@ export type Database = {
           audio_overview_generation_status: string | null
           audio_overview_url: string | null
           audio_url_expires_at: string | null
+          video_overview_generation_status: string | null
+          video_overview_url: string | null
+          video_url_expires_at: string | null
+          video_overview_style: string | null
+          video_overview_aspect: string | null
+          video_overview_interval_seconds: number | null
           color: string | null
           created_at: string
           description: string | null
@@ -68,6 +74,12 @@ export type Database = {
           audio_overview_generation_status?: string | null
           audio_overview_url?: string | null
           audio_url_expires_at?: string | null
+          video_overview_generation_status?: string | null
+          video_overview_url?: string | null
+          video_url_expires_at?: string | null
+          video_overview_style?: string | null
+          video_overview_aspect?: string | null
+          video_overview_interval_seconds?: number | null
           color?: string | null
           created_at?: string
           description?: string | null
@@ -83,6 +95,12 @@ export type Database = {
           audio_overview_generation_status?: string | null
           audio_overview_url?: string | null
           audio_url_expires_at?: string | null
+          video_overview_generation_status?: string | null
+          video_overview_url?: string | null
+          video_url_expires_at?: string | null
+          video_overview_style?: string | null
+          video_overview_aspect?: string | null
+          video_overview_interval_seconds?: number | null
           color?: string | null
           created_at?: string
           description?: string | null

@@ -8,7 +8,29 @@ export interface GenerateVideoOverviewOptions {
   style?: string;
   aspect?: 'landscape' | 'portrait';
   intervalSeconds?: number;
+  audioSource?: 'generated' | 'upload';
+  importedAudioFile?: File | null;
 }
+
+const getAudioContentType = (file: File): string => {
+  const ext = file.name.split('.').pop()?.toLowerCase();
+  if (ext === 'mp3') return 'audio/mpeg';
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'm4a') return 'audio/m4a';
+  if (ext === 'mp4') return 'audio/mp4';
+  return file.type || 'audio/mpeg';
+};
+
+const safeFileName = (name: string): string => {
+  const ext = name.split('.').pop()?.toLowerCase() || 'audio';
+  const base = name
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'audio';
+  return `${base}.${ext}`;
+};
 
 export const useVideoOverview = (notebookId?: string) => {
   const [isGeneratingVideo, setIsGeneratingVideo] = useState(false);
@@ -60,9 +82,30 @@ export const useVideoOverview = (notebookId?: string) => {
   }, [notebookId, queryClient, toast]);
 
   const generateVideoOverview = useMutation({
-    mutationFn: async ({ notebookId, style, aspect, intervalSeconds }: GenerateVideoOverviewOptions) => {
+    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
       setIsGeneratingVideo(true);
       setVideoGenerationStatus('generating');
+
+      let audioPath: string | undefined;
+      if (audioSource === 'upload') {
+        if (!importedAudioFile) {
+          throw new Error('Choisis un fichier audio à importer.');
+        }
+
+        const fileName = safeFileName(importedAudioFile.name);
+        audioPath = `${notebookId}/imported-video-audio/${Date.now()}-${fileName}`;
+        const { error: uploadError } = await supabase.storage
+          .from('audio')
+          .upload(audioPath, importedAudioFile, {
+            cacheControl: '3600',
+            contentType: getAudioContentType(importedAudioFile),
+            upsert: true,
+          });
+
+        if (uploadError) {
+          throw uploadError;
+        }
+      }
 
       const { data, error } = await supabase.functions.invoke('generate-video-overview', {
         body: {
@@ -70,6 +113,8 @@ export const useVideoOverview = (notebookId?: string) => {
           style,
           aspect,
           intervalSeconds,
+          audioSource,
+          audioPath,
         },
       });
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, ChangeEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -36,6 +36,8 @@ const StudioSidebar = ({
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [selectedVideoAspect, setSelectedVideoAspect] = useState<'landscape' | 'portrait'>('landscape');
   const [selectedVideoInterval, setSelectedVideoInterval] = useState('8');
+  const [videoAudioSource, setVideoAudioSource] = useState<'generated' | 'upload'>('generated');
+  const [importedVideoAudioFile, setImportedVideoAudioFile] = useState<File | null>(null);
   const {
     notes,
     isLoading,
@@ -73,6 +75,7 @@ const StudioSidebar = ({
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const currentStatus = generationStatus || notebook?.audio_overview_generation_status;
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
+  const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
   
   // Check if at least one source has been successfully processed
   const hasProcessedSource = sources?.some(source => source.processing_status === 'completed') || false;
@@ -210,9 +213,15 @@ const StudioSidebar = ({
         notebookId,
         style: selectedVideoStyle,
         aspect: selectedVideoAspect,
-        intervalSeconds: Number(selectedVideoInterval)
+        intervalSeconds: Number(selectedVideoInterval),
+        audioSource: videoAudioSource,
+        importedAudioFile: importedVideoAudioFile
       });
     }
+  };
+
+  const handleImportedVideoAudioChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setImportedVideoAudioFile(event.target.files?.[0] || null);
   };
 
   const handleAudioError = () => {
@@ -444,83 +453,112 @@ const StudioSidebar = ({
             <h3 className="font-medium text-gray-900">Vidéo illustrée</h3>
           </div>
 
-          {hasValidVideo ? <div className="space-y-3">
-              <video
-                src={notebook.video_overview_url}
-                controls
-                className={`w-full rounded-md bg-black ${notebook.video_overview_aspect === 'portrait' ? 'max-h-[420px]' : ''}`}
-              />
-              <p className="text-xs text-gray-600">
-                Style : {videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
-              </p>
-            </div> : <Card className="p-3 border border-gray-200">
-              <div className="flex items-center space-x-3 mb-3">
-                <div className="w-8 h-8 rounded flex items-center justify-center">
-                  <Video className="h-5 w-5 text-slate-900" />
-                </div>
-                <div className="flex-1">
-                  <h4 className="font-medium text-gray-900">Créer une vidéo avec illustrations</h4>
-                  <p className="text-sm text-gray-600">Une image cohérente toutes les 5 à 10 secondes, avec l’audio existant.</p>
-                </div>
+          {hasValidVideo && <div className="space-y-3 mb-3">
+            <video
+              src={notebook.video_overview_url}
+              controls
+              className={`w-full rounded-md bg-black ${notebook.video_overview_aspect === 'portrait' ? 'max-h-[420px]' : ''}`}
+            />
+            <p className="text-xs text-gray-600">
+              Style : {videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
+            </p>
+          </div>}
+
+          <Card className="p-3 border border-gray-200">
+            <div className="flex items-center space-x-3 mb-3">
+              <div className="w-8 h-8 rounded flex items-center justify-center">
+                <Video className="h-5 w-5 text-slate-900" />
+              </div>
+              <div className="flex-1">
+                <h4 className="font-medium text-gray-900">Créer une vidéo avec illustrations</h4>
+                <p className="text-sm text-gray-600">Choisis un résumé audio déjà généré ou importe ton propre audio.</p>
+              </div>
+            </div>
+
+            {getVideoStatusDisplay() && <div className="flex items-center space-x-2 mb-3 p-2 rounded-md bg-transparent">
+              {getVideoStatusDisplay()!.icon}
+              <div className="flex-1">
+                <p className="text-sm font-medium text-slate-900">{getVideoStatusDisplay()!.text}</p>
+                <p className="text-xs text-slate-900">{getVideoStatusDisplay()!.description}</p>
+              </div>
+            </div>}
+
+            <div className="mb-3 space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="video-audio-source-select" className="text-xs font-medium text-gray-700">Audio de la vidéo</Label>
+                <Select value={videoAudioSource} onValueChange={(value) => setVideoAudioSource(value as 'generated' | 'upload')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <SelectTrigger id="video-audio-source-select" className="h-9 bg-white">
+                    <SelectValue placeholder="Source audio" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="generated">Utiliser le résumé audio généré</SelectItem>
+                    <SelectItem value="upload">Importer un fichier audio</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
-              {getVideoStatusDisplay() && <div className="flex items-center space-x-2 mb-3 p-2 rounded-md bg-transparent">
-                {getVideoStatusDisplay()!.icon}
-                <div className="flex-1">
-                  <p className="text-sm font-medium text-slate-900">{getVideoStatusDisplay()!.text}</p>
-                  <p className="text-xs text-slate-900">{getVideoStatusDisplay()!.description}</p>
-                </div>
+              {videoAudioSource === 'upload' && <div className="space-y-1.5">
+                <Label htmlFor="video-audio-file" className="text-xs font-medium text-gray-700">Fichier audio</Label>
+                <input
+                  id="video-audio-file"
+                  type="file"
+                  accept="audio/mpeg,audio/wav,audio/mp4,audio/m4a,.mp3,.wav,.m4a,.mp4"
+                  onChange={handleImportedVideoAudioChange}
+                  disabled={isGeneratingVideo || currentVideoStatus === 'generating'}
+                  className="block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white hover:file:bg-slate-800"
+                />
+                {importedVideoAudioFile && <p className="text-xs text-gray-500">Sélectionné : {importedVideoAudioFile.name}</p>}
               </div>}
 
-              <div className="mb-3 space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="video-style-select" className="text-xs font-medium text-gray-700">Style</Label>
+                <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <SelectTrigger id="video-style-select" className="h-9 bg-white">
+                    <SelectValue placeholder="Style d’illustration" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="video-style-select" className="text-xs font-medium text-gray-700">Style</Label>
-                  <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
-                    <SelectTrigger id="video-style-select" className="h-9 bg-white">
-                      <SelectValue placeholder="Style d’illustration" />
+                  <Label htmlFor="video-aspect-select" className="text-xs font-medium text-gray-700">Format</Label>
+                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                    <SelectTrigger id="video-aspect-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Format" />
                     </SelectTrigger>
                     <SelectContent>
-                      {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
+                      {videoAspectOptions.map(aspect => <SelectItem key={aspect.value} value={aspect.value}>{aspect.label}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="video-aspect-select" className="text-xs font-medium text-gray-700">Format</Label>
-                    <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
-                      <SelectTrigger id="video-aspect-select" className="h-9 bg-white">
-                        <SelectValue placeholder="Format" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {videoAspectOptions.map(aspect => <SelectItem key={aspect.value} value={aspect.value}>{aspect.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="video-interval-select" className="text-xs font-medium text-gray-700">Cadence</Label>
-                    <Select value={selectedVideoInterval} onValueChange={setSelectedVideoInterval} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'}>
-                      <SelectTrigger id="video-interval-select" className="h-9 bg-white">
-                        <SelectValue placeholder="Cadence" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {videoIntervalOptions.map(interval => <SelectItem key={interval.value} value={interval.value}>{interval.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="video-interval-select" className="text-xs font-medium text-gray-700">Cadence</Label>
+                  <Select value={selectedVideoInterval} onValueChange={setSelectedVideoInterval} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                    <SelectTrigger id="video-interval-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Cadence" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {videoIntervalOptions.map(interval => <SelectItem key={interval.value} value={interval.value}>{interval.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
+            </div>
 
-              <Button size="sm" onClick={handleGénérerVideo} disabled={!hasValidAudio || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">
-                {isGeneratingVideo || currentVideoStatus === 'generating' ? <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  Génération vidéo...
-                </> : 'Générer la vidéo'}
-              </Button>
+            <Button size="sm" onClick={handleGénérerVideo} disabled={!canGenerateVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">
+              {isGeneratingVideo || currentVideoStatus === 'generating' ? <>
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                Génération vidéo...
+              </> : hasValidVideo ? 'Regénérer la vidéo' : 'Générer la vidéo'}
+            </Button>
 
-              {!hasValidAudio && <p className="text-xs text-gray-500 mt-2">Génère d’abord un résumé audio pour créer la vidéo.</p>}
-            </Card>}
+            {videoAudioSource === 'generated' && !hasValidAudio && <p className="text-xs text-gray-500 mt-2">Génère d’abord un résumé audio, ou choisis “Importer un fichier audio”.</p>}
+            {videoAudioSource === 'upload' && !importedVideoAudioFile && <p className="text-xs text-gray-500 mt-2">Choisis un fichier audio MP3, WAV, M4A ou MP4.</p>}
+          </Card>
         </Card>
 
         {/* Notes Section */}
