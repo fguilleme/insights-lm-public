@@ -306,10 +306,10 @@ const StudioSidebar = ({
                   </Button>
                 </div>}
               
-              {currentStatus !== 'generating' && !isGenerating && !isAutoRefreshing && <div className="mb-3 space-y-3">
+              <div className="mb-3 space-y-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="audio-speaker-mode" className="text-xs font-medium text-gray-700">Locuteurs</Label>
-                  <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource}>
+                  <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                     <SelectTrigger id="audio-speaker-mode" className="h-9 bg-white">
                       <SelectValue placeholder="Choisir le nombre de locuteurs" />
                     </SelectTrigger>
@@ -323,7 +323,7 @@ const StudioSidebar = ({
                 <div className={`grid gap-3 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   <div className="space-y-1.5">
                     <Label htmlFor="audio-voice-1-select" className="text-xs font-medium text-gray-700">{speakerMode === 'two' ? 'Voix du locuteur 1' : 'Voix'}</Label>
-                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource}>
+                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-1-select" className="h-9 bg-white">
                         <SelectValue placeholder="Choisir une voix" />
                       </SelectTrigger>
@@ -335,7 +335,7 @@ const StudioSidebar = ({
 
                   {speakerMode === 'two' && <div className="space-y-1.5">
                     <Label htmlFor="audio-voice-2-select" className="text-xs font-medium text-gray-700">Voix du locuteur 2</Label>
-                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource}>
+                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-2-select" className="h-9 bg-white">
                         <SelectValue placeholder="Choisir une deuxième voix" />
                       </SelectTrigger>
@@ -348,7 +348,7 @@ const StudioSidebar = ({
 
                 <div className="space-y-1.5">
                   <Label htmlFor="audio-duration-select" className="text-xs font-medium text-gray-700">Durée</Label>
-                  <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource}>
+                  <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                     <SelectTrigger id="audio-duration-select" className="h-9 bg-white">
                       <SelectValue placeholder="Durée" />
                     </SelectTrigger>
@@ -357,7 +357,7 @@ const StudioSidebar = ({
                     </SelectContent>
                   </Select>
                 </div>
-              </div>}
+              </div>
 
               <div className="flex space-x-2">
                 <Button size="sm" onClick={handleGénérerAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="flex-1 text-white bg-slate-900 hover:bg-slate-800">
