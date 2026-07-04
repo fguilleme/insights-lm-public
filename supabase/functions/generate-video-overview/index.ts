@@ -186,11 +186,15 @@ serve(async (req) => {
           throw new Error(`Unable to sign video URL: ${videoSignError?.message || 'missing signed URL'}`)
         }
 
+        const publicVideoUrl = signedVideo.signedUrl
+          .replace('http://kong:8000', 'http://192.168.1.36:8000')
+          .replace('http://supabase-kong:8000', 'http://192.168.1.36:8000')
+
         const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
         await supabase
           .from('notebooks')
           .update({
-            video_overview_url: signedVideo.signedUrl,
+            video_overview_url: publicVideoUrl,
             video_url_expires_at: expiresAt.toISOString(),
             video_overview_generation_status: 'completed',
             video_overview_style: style,
