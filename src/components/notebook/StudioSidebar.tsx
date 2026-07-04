@@ -331,10 +331,13 @@ const StudioSidebar = ({
 
   return <div className="w-full bg-gray-50 border-l border-gray-200 flex flex-col h-full overflow-hidden">
       <div className="p-4 border-b border-gray-200 flex-shrink-0">
-        <h2 className="text-lg font-medium text-gray-900 mb-4">Studio</h2>
-        
-        {/* Résumé audio */}
-        <Card className="p-4 mb-4 border border-gray-200">
+        <h2 className="text-lg font-medium text-gray-900">Studio</h2>
+      </div>
+
+      <ScrollArea className="flex-1">
+        <div className="p-4">
+          {/* Résumé audio */}
+          <Card className="p-4 mb-4 border border-gray-200">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-medium text-gray-900">Résumé audio</h3>
           </div>
@@ -572,12 +575,7 @@ const StudioSidebar = ({
             <Plus className="h-4 w-4 mr-2" />
             Ajouter une note
           </Button>
-        </div>
-      </div>
 
-      {/* Saved Notes Area */}
-      <ScrollArea className="flex-1 h-full">
-        <div className="p-4">
           {isLoading ? <div className="text-center py-8">
               <p className="text-sm text-gray-600">Chargement des notes...</p>
             </div> : notes && notes.length > 0 ? <div className="space-y-3">
@@ -612,6 +610,7 @@ const StudioSidebar = ({
                 Save a chat message to create a new note, or click Ajouter une note above.
               </p>
             </div>}
+        </div>
         </div>
       </ScrollArea>
     </div>;
