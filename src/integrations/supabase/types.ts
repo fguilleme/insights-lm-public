@@ -59,6 +59,7 @@ export type Database = {
           video_overview_style: string | null
           video_overview_aspect: string | null
           video_overview_interval_seconds: number | null
+          video_overview_progress: string | null
           color: string | null
           created_at: string
           description: string | null
@@ -80,6 +81,7 @@ export type Database = {
           video_overview_style?: string | null
           video_overview_aspect?: string | null
           video_overview_interval_seconds?: number | null
+          video_overview_progress?: string | null
           color?: string | null
           created_at?: string
           description?: string | null
@@ -101,6 +103,7 @@ export type Database = {
           video_overview_style?: string | null
           video_overview_aspect?: string | null
           video_overview_interval_seconds?: number | null
+          video_overview_progress?: string | null
           color?: string | null
           created_at?: string
           description?: string | null

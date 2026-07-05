@@ -35,6 +35,7 @@ const safeFileName = (name: string): string => {
 export const useVideoOverview = (notebookId?: string) => {
   const [isGeneratingVideo, setIsGeneratingVideo] = useState(false);
   const [videoGenerationStatus, setVideoGenerationStatus] = useState<string | null>(null);
+  const [videoProgress, setVideoProgress] = useState<string | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -55,9 +56,13 @@ export const useVideoOverview = (notebookId?: string) => {
           const newData = payload.new as any;
           if (newData.video_overview_generation_status) {
             setVideoGenerationStatus(newData.video_overview_generation_status);
+            if (newData.video_overview_progress !== undefined && newData.video_overview_progress !== null) {
+              setVideoProgress(newData.video_overview_progress || null);
+            }
 
             if (newData.video_overview_generation_status === 'completed' && newData.video_overview_url) {
               setIsGeneratingVideo(false);
+              setVideoProgress(null);
               toast({
                 title: 'Vidéo prête',
                 description: 'La vidéo illustrée est disponible.',
@@ -65,6 +70,7 @@ export const useVideoOverview = (notebookId?: string) => {
               queryClient.invalidateQueries({ queryKey: ['notebooks'] });
             } else if (newData.video_overview_generation_status === 'failed') {
               setIsGeneratingVideo(false);
+              setVideoProgress(null);
               toast({
                 title: 'Génération vidéo échouée',
                 description: 'Impossible de générer la vidéo illustrée.',
@@ -145,5 +151,6 @@ export const useVideoOverview = (notebookId?: string) => {
     isGeneratingVideo: isGeneratingVideo || generateVideoOverview.isPending,
     videoGenerationStatus,
     checkVideoExpiry,
+    videoProgress,
   };
 };

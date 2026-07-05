@@ -67,7 +67,8 @@ const StudioSidebar = ({
     generateVideoOverview,
     isGeneratingVideo,
     videoGenerationStatus,
-    checkVideoExpiry
+    checkVideoExpiry,
+    videoProgress
   } = useVideoOverview(notebookId);
   const queryClient = useQueryClient();
   const notebook = notebooks?.find(n => n.id === notebookId);
@@ -75,6 +76,7 @@ const StudioSidebar = ({
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const currentStatus = generationStatus || notebook?.audio_overview_generation_status;
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
+  const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
   
   // Check if at least one source has been successfully processed
@@ -280,10 +282,11 @@ const StudioSidebar = ({
 
   const getVideoStatusDisplay = () => {
     if (currentVideoStatus === 'generating' || isGeneratingVideo) {
+      const progressText = currentVideoProgress || "Création des illustrations et montage MP4";
       return {
         icon: <Loader2 className="h-4 w-4 animate-spin text-blue-600" />,
         text: "Génération de la vidéo...",
-        description: "Création des illustrations et montage MP4"
+        description: progressText
       };
     } else if (currentVideoStatus === 'failed') {
       return {
@@ -555,6 +558,7 @@ const StudioSidebar = ({
             <Button size="sm" onClick={handleGénérerVideo} disabled={!canGenerateVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">
               {isGeneratingVideo || currentVideoStatus === 'generating' ? <>
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                {currentVideoProgress || 'Génération...'}
                 Génération vidéo...
               </> : hasValidVideo ? 'Regénérer la vidéo' : 'Générer la vidéo'}
             </Button>

@@ -109,19 +109,7 @@ serve(async (req) => {
 
     EdgeRuntime.waitUntil((async () => {
       try {
-        const audioPath = audioSource === 'upload' ? importedAudioPath : `${notebookId}/tts`
-        const { data: audioSigned, error: audioSignError } = await supabase.storage
-          .from('audio')
-          .createSignedUrl(audioPath, 3600)
-
-        if (audioSignError || !audioSigned?.signedUrl) {
-          throw new Error(`Unable to sign ${audioSource} audio URL: ${audioSignError?.message || 'missing signed URL'}`)
-        }
-
-        const publicAudioUrl = audioSigned.signedUrl
-          .replace('http://kong:8000', 'http://192.168.1.36:8000')
-          .replace('http://supabase-kong:8000', 'http://192.168.1.36:8000')
-
+        // Fetch source text for richer LLM image prompts
         const { data: sources, error: sourcesError } = await supabase
           .from('sources')
           .select('title, content, summary')
@@ -146,13 +134,16 @@ serve(async (req) => {
           sourceChars: sourceText.length,
         })
 
+        // Fire-and-forget to the video service.
+        // The service generates images, assembles the MP4, uploads to Supabase Storage,
+        // and updates the notebook status + signed URL itself.
         const response = await fetch(videoServiceUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             notebook_id: notebookId,
             title: notebook.title || 'Résumé illustré',
-            audio_url: publicAudioUrl,
+            audio_url: '',
             source_text: sourceText,
             style,
             aspect,
@@ -162,48 +153,10 @@ serve(async (req) => {
 
         if (!response.ok) {
           const errorText = await response.text()
-          throw new Error(`Video service failed: ${response.status} ${errorText}`)
+          throw new Error(`Video service rejected: ${response.status} ${errorText}`)
         }
 
-        const videoBlob = await response.blob()
-        const videoPath = `${notebookId}/illustrated-video.mp4`
-        const { error: uploadError } = await supabase.storage
-          .from('videos')
-          .upload(videoPath, videoBlob, {
-            contentType: 'video/mp4',
-            upsert: true,
-          })
-
-        if (uploadError) {
-          throw uploadError
-        }
-
-        const { data: signedVideo, error: videoSignError } = await supabase.storage
-          .from('videos')
-          .createSignedUrl(videoPath, 86400)
-
-        if (videoSignError || !signedVideo?.signedUrl) {
-          throw new Error(`Unable to sign video URL: ${videoSignError?.message || 'missing signed URL'}`)
-        }
-
-        const publicVideoUrl = signedVideo.signedUrl
-          .replace('http://kong:8000', 'http://192.168.1.36:8000')
-          .replace('http://supabase-kong:8000', 'http://192.168.1.36:8000')
-
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
-        await supabase
-          .from('notebooks')
-          .update({
-            video_overview_url: publicVideoUrl,
-            video_url_expires_at: expiresAt.toISOString(),
-            video_overview_generation_status: 'completed',
-            video_overview_style: style,
-            video_overview_aspect: aspect,
-            video_overview_interval_seconds: intervalSeconds,
-          })
-          .eq('id', notebookId)
-
-        console.log('Illustrated video generation completed:', notebookId)
+        console.log('Video service accepted request (202), generation in background')
       } catch (error: any) {
         console.error('Background video generation error:', error)
         await supabase
