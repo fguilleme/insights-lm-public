@@ -1,100 +1,125 @@
 {
-  "name": "Version cc42a570",
+  "id": "W0YFlfO8W9mO09wb",
+  "name": "InsightsLM - Podcast Generation",
   "nodes": [
     {
-      "parameters": {
-        "httpMethod": "POST",
-        "path": "4c4699bc-004b-4ca3-8923-373ddd4a274e",
-        "authentication": "headerAuth",
-        "options": {}
-      },
+      "id": "8e699fa4-ea2a-4fd7-87be-e0779e3ef149",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
-      "typeVersion": 2,
       "position": [
         -1936,
         352
       ],
-      "id": "8e699fa4-ea2a-4fd7-87be-e0779e3ef149",
-      "name": "Webhook",
       "webhookId": "4c4699bc-004b-4ca3-8923-373ddd4a274e",
+      "parameters": {
+        "path": "4c4699bc-004b-4ca3-8923-373ddd4a274e",
+        "options": {},
+        "httpMethod": "POST",
+        "authentication": "headerAuth"
+      },
       "credentials": {
         "httpHeaderAuth": {
           "id": "MFP2RlsZaArRcBmq",
           "name": "Header Auth account"
         }
-      }
+      },
+      "typeVersion": 2
     },
     {
-      "parameters": {
-        "operation": "getAll",
-        "tableId": "sources",
-        "returnAll": true,
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "notebook_id",
-              "condition": "eq",
-              "keyValue": "={{ $('Webhook').item.json.body.notebook_id }}"
-            }
-          ]
-        }
-      },
+      "id": "c94ea89c-1a4a-4911-94b4-e5512884a0a9",
+      "name": "Get Sources",
       "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
       "position": [
         -1728,
         352
       ],
-      "id": "c94ea89c-1a4a-4911-94b4-e5512884a0a9",
-      "name": "Get Sources",
+      "parameters": {
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "notebook_id",
+              "keyValue": "={{ $('Webhook').item.json.body.notebook_id }}",
+              "condition": "eq"
+            }
+          ]
+        },
+        "tableId": "sources",
+        "operation": "getAll",
+        "returnAll": true
+      },
       "credentials": {
         "supabaseApi": {
           "id": "FLQTzRBk2pJi894u",
           "name": "Supabase account"
         }
-      }
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "aggregate": "aggregateAllItemData",
-        "include": "specifiedFields",
-        "fieldsToInclude": "title,content",
-        "options": {}
-      },
+      "id": "0ac0a7f7-ce65-4670-8035-2287f79e016d",
+      "name": "Aggregate",
       "type": "n8n-nodes-base.aggregate",
-      "typeVersion": 1,
       "position": [
         -1504,
         352
       ],
-      "id": "0ac0a7f7-ce65-4670-8035-2287f79e016d",
-      "name": "Aggregate"
+      "parameters": {
+        "include": "specifiedFields",
+        "options": {},
+        "aggregate": "aggregateAllItemData",
+        "fieldsToInclude": "title,content"
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "promptType": "define",
-        "text": "={{ (() => {\n  const body = $('Webhook').item.json.body || {};\n  const mode = body.speaker_mode === 'two' ? 'two' : 'one';\n  const d = Number(body.duration_minutes || 2);\n  const durationText = d === 12\n    ? '12 minutes. Écris environ 9 à 10 blocs oraux, total cible 1500 à 1700 mots, maximum 11500 caractères.'\n    : d === 5\n      ? '5 minutes. Écris environ 4 à 5 blocs oraux, total cible 700 à 850 mots, maximum 5500 caractères.'\n      : 'environ 2 minutes. Écris 8 à 12 répliques courtes si dialogue, ou 3 blocs oraux si narrateur, total 300 à 420 mots, maximum 2600 caractères.';\n  const sourceText = $json.data.map(item => item.content).join('\\n\\n');\n  const modeInstructions = mode === 'two'\n    ? `MODE DEMANDÉ : DIALOGUE À DEUX LOCUTEURS.\nTu dois écrire une vraie conversation entre deux personnes, avec alternance régulière.\nFORMAT OBLIGATOIRE : chaque réplique commence EXACTEMENT par l'un de ces labels, sans autre label :\nLocuteur 1: texte de la réplique\nLocuteur 2: texte de la réplique\nLes deux locuteurs doivent parler plusieurs fois. N'écris jamais deux répliques consécutives du même locuteur sauf très exceptionnellement.\nNe mets pas les noms des voix dans le texte. Ne dis pas Ryan ou Serena dans le script. Utilise seulement Locuteur 1 et Locuteur 2.\nLocuteur 1 explique et lance les sujets. Locuteur 2 relance, pose des questions, reformule ou donne des exemples.\nLa sortie doit être uniquement les répliques labellisées, prêtes pour synthèse vocale.`\n    : `MODE DEMANDÉ : NARRATION À UN LOCUTEUR.\nTu dois écrire un monologue fluide avec un seul narrateur.\nNe mets aucun label de locuteur. Ne mets pas \"Narrateur:\". Commence directement le texte parlé.`;\n\n  return `Tu es un auteur de podcast francophone. Tu écris uniquement le texte final à lire à voix haute.\n\nLANGUE OBLIGATOIRE : français uniquement. Même si les sources sont en anglais, tu traduis et reformules tout en français naturel.\n\n${modeInstructions}\n\nDURÉE CIBLE STRICTE : ${durationText}\nRespecte surtout la limite maximum de caractères; mieux vaut être un peu plus court que trop long.\n\nINTERDIT :\n- Pas de markdown\n- Pas de titres\n- Pas de listes à puces ou numérotées\n- Pas de notes de scène comme [musique] ou [ton enthousiaste]\n- Pas de raisonnement interne\n- Pas d'explication du travail demandé\n- Pas de phrase comme \"voici le script\", \"voici un exemple\", \"je vais\"\n\nLe texte sera lu par une synthèse vocale. Utilise des phrases courtes, naturelles et faciles à prononcer.\n\nSources :\n######\n${sourceText}\n######\n\nIMPORTANT ABSOLU : réponds uniquement avec le texte parlé final. /no_think :`;\n})() }}",
-        "batching": {}
-      },
+      "id": "3cd0b3e1-f080-4978-8b29-6657833b0e38",
+      "name": "Basic LLM Chain",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
-      "typeVersion": 1.7,
+      "maxTries": 5,
       "position": [
         -1056,
         352
       ],
-      "id": "3cd0b3e1-f080-4978-8b29-6657833b0e38",
-      "name": "Basic LLM Chain",
+      "parameters": {
+        "text": "={{ (() => {\n  const body = $('Webhook').item.json.body || {};\n  const mode = body.speaker_mode === 'two' ? 'two' : 'one';\n  const d = Number(body.duration_minutes || 2);\n  const durationText = d === 12\n    ? '12 minutes. Écris environ 9 à 10 blocs oraux, total cible 1500 à 1700 mots, maximum 11500 caractères.'\n    : d === 5\n      ? '5 minutes. Écris environ 4 à 5 blocs oraux, total cible 700 à 850 mots, maximum 5500 caractères.'\n      : 'environ 2 minutes. Écris 8 à 12 répliques courtes si dialogue, ou 3 blocs oraux si narrateur, total 300 à 420 mots, maximum 2600 caractères.';\n  const sourceText = $json.data.map(item => item.content).join('\\n\\n');\n  const modeInstructions = mode === 'two'\n    ? `MODE DEMANDÉ : DIALOGUE À DEUX LOCUTEURS.\nTu dois écrire une vraie conversation entre deux personnes, avec alternance régulière.\nFORMAT OBLIGATOIRE : chaque réplique commence EXACTEMENT par l'un de ces labels, sans autre label :\nLocuteur 1: texte de la réplique\nLocuteur 2: texte de la réplique\nLes deux locuteurs doivent parler plusieurs fois. N'écris jamais deux répliques consécutives du même locuteur sauf très exceptionnellement.\nNe mets pas les noms des voix dans le texte. Ne dis pas Ryan ou Serena dans le script. Utilise seulement Locuteur 1 et Locuteur 2.\nLocuteur 1 explique et lance les sujets. Locuteur 2 relance, pose des questions, reformule ou donne des exemples.\nLa sortie doit être uniquement les répliques labellisées, prêtes pour synthèse vocale.`\n    : `MODE DEMANDÉ : NARRATION À UN LOCUTEUR.\nTu dois écrire un monologue fluide avec un seul narrateur.\nNe mets aucun label de locuteur. Ne mets pas \"Narrateur:\". Commence directement le texte parlé.`;\n\n  return `Tu es un auteur de podcast francophone. Tu écris uniquement le texte final à lire à voix haute.\n\nLANGUE OBLIGATOIRE : français uniquement. Même si les sources sont en anglais, tu traduis et reformules tout en français naturel.\n\n${modeInstructions}\n\nDURÉE CIBLE STRICTE : ${durationText}\nRespecte surtout la limite maximum de caractères; mieux vaut être un peu plus court que trop long.\n\nINTERDIT :\n- Pas de markdown\n- Pas de titres\n- Pas de listes à puces ou numérotées\n- Pas de notes de scène comme [musique] ou [ton enthousiaste]\n- Pas de raisonnement interne\n- Pas d'explication du travail demandé\n- Pas de phrase comme \"voici le script\", \"voici un exemple\", \"je vais\"\n\nLe texte sera lu par une synthèse vocale. Utilise des phrases courtes, naturelles et faciles à prononcer.\n\nSources :\n######\n${sourceText}\n######\n\nIMPORTANT ABSOLU : réponds uniquement avec le texte parlé final. /no_think :`;\n})() }}",
+        "batching": {},
+        "promptType": "define"
+      },
       "retryOnFail": true,
-      "waitBetweenTries": 5000,
-      "maxTries": 5
+      "typeVersion": 1.7,
+      "waitBetweenTries": 5000
     },
     {
+      "id": "b96f12d0-6d97-4fe0-8a97-df866f41d9f6",
+      "name": "Upload object",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        -464,
+        352
+      ],
       "parameters": {
+        "url": "=http://kong:8000/storage/v1/object/audio/{{ $('Webhook').item.json.body.notebook_id}}/{{ $binary.data.fileName }}",
         "method": "POST",
-        "url": "=http://kong:8000/storage/v1/object/audio/{{ $('Webhook').item.json.body.notebook_id}}/tts",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "supabaseApi",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
         "sendHeaders": true,
+        "authentication": "predefinedCredentialType",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "file",
+              "parameterType": "formBinaryData",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
         "headerParameters": {
           "parameters": [
             {
@@ -103,170 +128,152 @@
             }
           ]
         },
-        "sendBody": true,
-        "contentType": "multipart-form-data",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "parameterType": "formBinaryData",
-              "name": "file",
-              "inputDataFieldName": "data"
-            }
-          ]
-        },
-        "options": {
-          "response": {
-            "response": {
-              "fullResponse": true
-            }
-          }
-        }
+        "nodeCredentialType": "supabaseApi"
       },
-      "id": "b96f12d0-6d97-4fe0-8a97-df866f41d9f6",
-      "name": "Upload object",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [
-        -464,
-        352
-      ],
       "credentials": {
         "supabaseApi": {
           "id": "FLQTzRBk2pJi894u",
           "name": "Supabase account"
         }
-      }
+      },
+      "typeVersion": 4.1
     },
     {
-      "parameters": {
-        "method": "POST",
-        "url": "=http://kong:8000/storage/v1/object/sign/{{ $json.body.Key }}",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "supabaseApi",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"expiresIn\": 86400\n}",
-        "options": {}
-      },
+      "id": "0581c5c0-2fd9-4d1f-98e9-aa84f3b78ed4",
+      "name": "Generate Signed URL",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
       "position": [
         -240,
         352
       ],
-      "id": "0581c5c0-2fd9-4d1f-98e9-aa84f3b78ed4",
-      "name": "Generate Signed URL",
+      "parameters": {
+        "url": "=http://kong:8000/storage/v1/object/sign/{{ $json.body.Key }}",
+        "method": "POST",
+        "options": {},
+        "jsonBody": "={\n  \"expiresIn\": 86400\n}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi"
+      },
       "credentials": {
         "supabaseApi": {
           "id": "FLQTzRBk2pJi894u",
           "name": "Supabase account"
         }
-      }
+      },
+      "typeVersion": 4.2
     },
     {
-      "parameters": {
-        "jsCode": "// Loop over input items and add a new field called 'myNewField' to the JSON of each one\nfor (const item of $input.all()) {\n  const now = new Date();\n  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000); // Add 1 day in ms\n  item.json.timestamp = tomorrow.toISOString(); // Compatible with Supabase timestampz\n}\n\nreturn $input.all();\n"
-      },
+      "id": "ceb82407-1ef9-4a01-894a-0eebe1d60511",
+      "name": "Generate Timestamp for Expires",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
       "position": [
         -32,
         352
       ],
-      "id": "ceb82407-1ef9-4a01-894a-0eebe1d60511",
-      "name": "Generate Timestamp for Expires"
+      "parameters": {
+        "jsCode": "// Loop over input items and add a new field called 'myNewField' to the JSON of each one\nfor (const item of $input.all()) {\n  const now = new Date();\n  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000); // Add 1 day in ms\n  item.json.timestamp = tomorrow.toISOString(); // Compatible with Supabase timestampz\n}\n\nreturn $input.all();\n"
+      },
+      "typeVersion": 2
     },
     {
-      "parameters": {
-        "content": "[![The AI Automators](https://www.theaiautomators.com/wp-content/uploads/2025/03/gray-logo.png)](https://www.theaiautomators.com/)\n## InsightsLM Local - Podcast Generation\nhttps://github.com/theaiautomators/insights-lm-public\nhttps://github.com/theaiautomators/insights-lm-local-package",
-        "height": 280,
-        "width": 300,
-        "color": 7
-      },
+      "id": "582b715f-8400-447e-a986-7faf3ca27bbd",
+      "name": "Sticky Note8",
       "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
       "position": [
         -1968,
         0
       ],
-      "id": "582b715f-8400-447e-a986-7faf3ca27bbd",
-      "name": "Sticky Note8"
+      "parameters": {
+        "color": 7,
+        "width": 300,
+        "height": 280,
+        "content": "[![The AI Automators](https://www.theaiautomators.com/wp-content/uploads/2025/03/gray-logo.png)](https://www.theaiautomators.com/)\n## InsightsLM Local - Podcast Generation\nhttps://github.com/theaiautomators/insights-lm-public\nhttps://github.com/theaiautomators/insights-lm-local-package"
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "model": "qwythos:9b-q4",
-        "options": {
-          "temperature": 0.45,
-          "numCtx": 16000,
-          "numPredict": 8192
-        }
-      },
+      "id": "687d0fca-df37-41ec-8b8e-726a98ff7545",
+      "name": "Ollama Model",
       "type": "@n8n/n8n-nodes-langchain.lmOllama",
-      "typeVersion": 1,
       "position": [
         -1056,
         544
       ],
-      "id": "687d0fca-df37-41ec-8b8e-726a98ff7545",
-      "name": "Ollama Model",
+      "parameters": {
+        "model": "qwythos:9b-q4",
+        "options": {
+          "numCtx": 16000,
+          "numPredict": 8192,
+          "temperature": 0.45
+        }
+      },
       "credentials": {
         "ollamaApi": {
           "id": "QHz0rwHKElfjaqrz",
           "name": "Ollama account"
         }
-      }
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:15004/v1/audio/speech",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ (() => {\n  const body = $('Webhook').item.json.body || {};\n  const allowed = ['serena','vivian','uncle_fu','ryan','aiden','ono_anna','sohee','eric','dylan'];\n  const pick = (v, fallback) => allowed.includes(String(v || '').toLowerCase()) ? String(v).toLowerCase() : fallback;\n  const mode = body.speaker_mode === 'two' ? 'two' : 'one';\n  const voice1 = pick(body.speaker_1_voice || body.voice, 'vivian');\n  let voice2 = pick(body.speaker_2_voice, voice1 === 'serena' ? 'ryan' : 'serena');\n  if (mode === 'two' && voice2 === voice1) voice2 = voice1 === 'serena' ? 'ryan' : 'serena';\n  const d = Number(body.duration_minutes || 2);\n  const input = String($json.text || '')\n    .replace(/<think>[\\s\\S]*?<\\/think>/gi, ' ')\n    .replace(/^[\\s\"'“”`]+|[\\s\"'“”`]+$/g, '')\n    .trim();\n  return {\n    model: 'qwen-tts',\n    input,\n    voice: voice1,\n    speaker_mode: mode,\n    speaker_1_voice: voice1,\n    speaker_2_voice: mode === 'two' ? voice2 : voice1,\n    speakerVoiceConfigs: mode === 'two'\n      ? [\n          { speaker: 'Locuteur 1', voice: voice1 },\n          { speaker: 'Locuteur 2', voice: voice2 }\n        ]\n      : [\n          { speaker: 'Narrateur', voice: voice1 }\n        ],\n    response_format: 'wav',\n    duration_minutes: d,\n    max_new_tokens: d === 12 ? 12000 : d === 5 ? 6500 : 1800\n  };\n})() }}",
-        "options": {
-          "timeout": 1500000
-        }
-      },
+      "id": "fa93d85d-2577-4b87-a821-22af989497b0",
+      "name": "Generate Local Audio",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
       "position": [
         -688,
         352
       ],
-      "id": "fa93d85d-2577-4b87-a821-22af989497b0",
-      "name": "Generate Local Audio"
+      "parameters": {
+        "url": "http://host.docker.internal:15004/v1/audio/speech",
+        "method": "POST",
+        "options": {
+          "timeout": 1500000
+        },
+        "jsonBody": "={{ (() => {\n  const body = $('Webhook').item.json.body || {};\n  const allowed = ['serena','vivian','uncle_fu','ryan','aiden','ono_anna','sohee','eric','dylan'];\n  const pick = (v, fallback) => allowed.includes(String(v || '').toLowerCase()) ? String(v).toLowerCase() : fallback;\n  const mode = body.speaker_mode === 'two' ? 'two' : 'one';\n  const voice1 = pick(body.speaker_1_voice || body.voice, 'vivian');\n  let voice2 = pick(body.speaker_2_voice, voice1 === 'serena' ? 'ryan' : 'serena');\n  if (mode === 'two' && voice2 === voice1) voice2 = voice1 === 'serena' ? 'ryan' : 'serena';\n  const d = Number(body.duration_minutes || 2);\n  const input = String($json.text || '')\n    .replace(/<think>[\\s\\S]*?<\\/think>/gi, ' ')\n    .replace(/^[\\s\"'“”`]+|[\\s\"'“”`]+$/g, '')\n    .trim();\n  return {\n    model: 'qwen-tts',\n    input,\n    voice: voice1,\n    speaker_mode: mode,\n    speaker_1_voice: voice1,\n    speaker_2_voice: mode === 'two' ? voice2 : voice1,\n    speakerVoiceConfigs: mode === 'two'\n      ? [\n          { speaker: 'Locuteur 1', voice: voice1 },\n          { speaker: 'Locuteur 2', voice: voice2 }\n        ]\n      : [\n          { speaker: 'Narrateur', voice: voice1 }\n        ],\n    response_format: 'wav',\n    duration_minutes: d,\n    max_new_tokens: d === 12 ? 12000 : d === 5 ? 6500 : 1800\n  };\n})() }}",
+        "sendBody": true,
+        "specifyBody": "json"
+      },
+      "typeVersion": 4.2
     },
     {
-      "parameters": {
-        "jsCode": "// Configuration - adapt source budget to requested audio duration\nconst requestedDuration = Number($('Webhook').item.json.body.duration_minutes || 2);\nconst MAX_TOKENS = requestedDuration === 12 ? 6500 : requestedDuration === 5 ? 4500 : 2500;\n\n// Simple token estimation function (roughly 4 characters = 1 token)\nfunction estimateTokens(text) {\n  if (!text || typeof text !== 'string') return 0;\n  return Math.ceil(text.length / 4);\n}\n\nfunction cleanSourceContent(text) {\n  text = String(text || '').replace(/\\r/g, '\\n');\n\n  // Markdown links: keep readable anchor text and drop the URL noise.\n  text = text.replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, ' ');\n  text = text.replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, '$1');\n  text = text.replace(/https?:\\/\\/\\S+/g, ' ');\n\n  // Wikipedia/web extraction often starts with navigation. Prefer the real first H1.\n  const h1 = text.search(/\\n#\\s+[^\\n]+/);\n  if (h1 > 0) text = text.slice(h1);\n\n  const boilerplate = /^(jump to content|main menu|navigation|contribute|personal tools|appearance|search|contents|toggle the table of contents|article|talk|read|edit|view history|tools|external links|references|bibliography|see also|notes|edit links|donate|create account|log in)$/i;\n  const noisyLine = /(Visit the|You are encouraged|You're encouraged|move to sidebar|hide\\s*$|\\[edit\\]|special pages|recent changes|upload file|wikimedia|wikipedia-wordmark|copyright|static\\/images)/i;\n\n  const lines = text.split(/\\n+/)\n    .map(line => line.replace(/[#*_`>|]+/g, ' ').replace(/\\s+/g, ' ').trim())\n    .filter(line => line.length > 0)\n    .filter(line => !boilerplate.test(line))\n    .filter(line => !noisyLine.test(line))\n    .filter(line => !(line.startsWith('* ') && line.length < 80));\n\n  return lines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n}\n\n// Function to get text content from an item\nfunction getTextContent(item) {\n  let content = '';\n  \n  // Add title if it exists\n  if (item.title) {\n    content += String(item.title).replace(/\\s+/g, ' ').trim() + '\\n';\n  }\n  \n  // Add content if it exists and is not null\n  if (item.content && item.content !== null) {\n    content += cleanSourceContent(item.content) + '\\n';\n  }\n  \n  return content;\n}\n\n// Function to truncate text to fit within token limit\nfunction truncateToTokenLimit(text, maxTokens) {\n  const estimatedTokens = estimateTokens(text);\n  \n  if (estimatedTokens <= maxTokens) {\n    return text;\n  }\n  \n  // Calculate approximate character limit\n  const maxChars = maxTokens * 4;\n  let cut = text.lastIndexOf('\\n\\n', maxChars);\n  if (cut < maxChars * 0.5) cut = text.lastIndexOf('.', maxChars);\n  if (cut < maxChars * 0.5) cut = text.lastIndexOf(' ', maxChars);\n  if (cut < maxChars * 0.5) cut = maxChars;\n  return text.substring(0, cut + 1).trim() + '...';\n}\n\n// Get the first input item and access its data array\nconst dataArray = $input.first().json.data || [];\n\n// Calculate token budget per item\nconst itemCount = Math.max(dataArray.length, 1);\nconst tokensPerItem = Math.floor(MAX_TOKENS / itemCount);\n\nconsole.log(`Total items: ${dataArray.length}, Token budget per item: ${tokensPerItem}`);\n\nlet totalTokensUsed = 0;\nconst processedItems = [];\n\n// Process each item in the data array\nfor (const dataItem of dataArray) {\n  // Get the text content from the data item\n  const textContent = getTextContent(dataItem);\n  const originalTokens = estimateTokens(String(dataItem.content || ''));\n  \n  // Truncate content to fit within the per-item budget\n  const truncatedContent = truncateToTokenLimit(textContent, tokensPerItem);\n  const finalTokens = estimateTokens(truncatedContent);\n  \n  // Create the processed item\n  const newItem = {\n    ...dataItem,\n    content: truncatedContent,\n    tokenCount: finalTokens,\n    originalTokenCount: originalTokens,\n    truncated: originalTokens > tokensPerItem,\n    tokenBudget: tokensPerItem\n  };\n  \n  processedItems.push(newItem);\n  totalTokensUsed += finalTokens;\n  \n  console.log(`Item: ${dataItem.title}, Original: ${originalTokens}, Final: ${finalTokens}, Truncated: ${originalTokens > tokensPerItem}`);\n}\n\n// Return the result in the same structure as input\nreturn [{\n  json: {\n    data: processedItems,\n    tokenSummary: {\n      totalTokensUsed: totalTokensUsed,\n      maxTokensAllowed: MAX_TOKENS,\n      tokensPerItem: tokensPerItem,\n      itemsProcessed: processedItems.length,\n      averageTokensPerItem: processedItems.length ? Math.round(totalTokensUsed / processedItems.length) : 0\n    }\n  }\n}];"
-      },
+      "id": "27c58c60-35b6-4577-b1cf-3fa14ef66fd7",
+      "name": "Truncate Sources",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
       "position": [
         -1280,
         352
       ],
-      "id": "27c58c60-35b6-4577-b1cf-3fa14ef66fd7",
-      "name": "Truncate Sources"
+      "parameters": {
+        "jsCode": "// Configuration - adapt source budget to requested audio duration\nconst requestedDuration = Number($('Webhook').item.json.body.duration_minutes || 2);\nconst MAX_TOKENS = requestedDuration === 12 ? 6500 : requestedDuration === 5 ? 4500 : 2500;\n\n// Simple token estimation function (roughly 4 characters = 1 token)\nfunction estimateTokens(text) {\n  if (!text || typeof text !== 'string') return 0;\n  return Math.ceil(text.length / 4);\n}\n\nfunction cleanSourceContent(text) {\n  text = String(text || '').replace(/\\r/g, '\\n');\n\n  // Markdown links: keep readable anchor text and drop the URL noise.\n  text = text.replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, ' ');\n  text = text.replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, '$1');\n  text = text.replace(/https?:\\/\\/\\S+/g, ' ');\n\n  // Wikipedia/web extraction often starts with navigation. Prefer the real first H1.\n  const h1 = text.search(/\\n#\\s+[^\\n]+/);\n  if (h1 > 0) text = text.slice(h1);\n\n  const boilerplate = /^(jump to content|main menu|navigation|contribute|personal tools|appearance|search|contents|toggle the table of contents|article|talk|read|edit|view history|tools|external links|references|bibliography|see also|notes|edit links|donate|create account|log in)$/i;\n  const noisyLine = /(Visit the|You are encouraged|You're encouraged|move to sidebar|hide\\s*$|\\[edit\\]|special pages|recent changes|upload file|wikimedia|wikipedia-wordmark|copyright|static\\/images)/i;\n\n  const lines = text.split(/\\n+/)\n    .map(line => line.replace(/[#*_`>|]+/g, ' ').replace(/\\s+/g, ' ').trim())\n    .filter(line => line.length > 0)\n    .filter(line => !boilerplate.test(line))\n    .filter(line => !noisyLine.test(line))\n    .filter(line => !(line.startsWith('* ') && line.length < 80));\n\n  return lines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n}\n\n// Function to get text content from an item\nfunction getTextContent(item) {\n  let content = '';\n  \n  // Add title if it exists\n  if (item.title) {\n    content += String(item.title).replace(/\\s+/g, ' ').trim() + '\\n';\n  }\n  \n  // Add content if it exists and is not null\n  if (item.content && item.content !== null) {\n    content += cleanSourceContent(item.content) + '\\n';\n  }\n  \n  return content;\n}\n\n// Function to truncate text to fit within token limit\nfunction truncateToTokenLimit(text, maxTokens) {\n  const estimatedTokens = estimateTokens(text);\n  \n  if (estimatedTokens <= maxTokens) {\n    return text;\n  }\n  \n  // Calculate approximate character limit\n  const maxChars = maxTokens * 4;\n  let cut = text.lastIndexOf('\\n\\n', maxChars);\n  if (cut < maxChars * 0.5) cut = text.lastIndexOf('.', maxChars);\n  if (cut < maxChars * 0.5) cut = text.lastIndexOf(' ', maxChars);\n  if (cut < maxChars * 0.5) cut = maxChars;\n  return text.substring(0, cut + 1).trim() + '...';\n}\n\n// Get the first input item and access its data array\nconst dataArray = $input.first().json.data || [];\n\n// Calculate token budget per item\nconst itemCount = Math.max(dataArray.length, 1);\nconst tokensPerItem = Math.floor(MAX_TOKENS / itemCount);\n\nconsole.log(`Total items: ${dataArray.length}, Token budget per item: ${tokensPerItem}`);\n\nlet totalTokensUsed = 0;\nconst processedItems = [];\n\n// Process each item in the data array\nfor (const dataItem of dataArray) {\n  // Get the text content from the data item\n  const textContent = getTextContent(dataItem);\n  const originalTokens = estimateTokens(String(dataItem.content || ''));\n  \n  // Truncate content to fit within the per-item budget\n  const truncatedContent = truncateToTokenLimit(textContent, tokensPerItem);\n  const finalTokens = estimateTokens(truncatedContent);\n  \n  // Create the processed item\n  const newItem = {\n    ...dataItem,\n    content: truncatedContent,\n    tokenCount: finalTokens,\n    originalTokenCount: originalTokens,\n    truncated: originalTokens > tokensPerItem,\n    tokenBudget: tokensPerItem\n  };\n  \n  processedItems.push(newItem);\n  totalTokensUsed += finalTokens;\n  \n  console.log(`Item: ${dataItem.title}, Original: ${originalTokens}, Final: ${finalTokens}, Truncated: ${originalTokens > tokensPerItem}`);\n}\n\n// Return the result in the same structure as input\nreturn [{\n  json: {\n    data: processedItems,\n    tokenSummary: {\n      totalTokensUsed: totalTokensUsed,\n      maxTokensAllowed: MAX_TOKENS,\n      tokensPerItem: tokensPerItem,\n      itemsProcessed: processedItems.length,\n      averageTokensPerItem: processedItems.length ? Math.round(totalTokensUsed / processedItems.length) : 0\n    }\n  }\n}];"
+      },
+      "typeVersion": 2
     },
     {
+      "id": "054c3972-3250-40ee-b9dc-aabb79f8f1f5",
+      "name": "Update a row",
+      "type": "n8n-nodes-base.supabase",
+      "position": [
+        208,
+        352
+      ],
       "parameters": {
-        "operation": "update",
-        "tableId": "notebooks",
         "filters": {
           "conditions": [
             {
               "keyName": "id",
-              "condition": "eq",
-              "keyValue": "={{ $('Webhook').item.json.body.notebook_id }}"
+              "keyValue": "={{ $('Webhook').item.json.body.notebook_id }}",
+              "condition": "eq"
             }
           ]
         },
+        "tableId": "notebooks",
         "fieldsUi": {
           "fieldValues": [
             {
               "fieldId": "audio_overview_url",
-              "fieldValue": "=http://192.168.1.36:8000/storage/v1/{{ $json.signedURL }}"
+              "fieldValue": "=http://192.168.1.36:8000/storage/v1{{ $json.signedURL }}"
             },
             {
               "fieldId": "audio_url_expires_at",
@@ -277,85 +284,67 @@
               "fieldValue": "completed"
             }
           ]
-        }
+        },
+        "operation": "update"
       },
-      "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
-      "position": [
-        208,
-        352
-      ],
-      "id": "054c3972-3250-40ee-b9dc-aabb79f8f1f5",
-      "name": "Update a row",
       "credentials": {
         "supabaseApi": {
           "id": "FLQTzRBk2pJi894u",
           "name": "Supabase account"
         }
-      }
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "content": "## Set Max Tokens to be Processed\n",
-        "height": 300,
-        "width": 200
-      },
+      "id": "b8b0530d-a1c7-4417-88af-631ef997b3d4",
+      "name": "Sticky Note",
       "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
       "position": [
         -1328,
         208
       ],
-      "id": "b8b0530d-a1c7-4417-88af-631ef997b3d4",
-      "name": "Sticky Note"
+      "parameters": {
+        "width": 200,
+        "height": 300,
+        "content": "## Set Max Tokens to be Processed\n"
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "content": "## Speaker ID can be modified\n",
-        "height": 300,
-        "width": 200
-      },
+      "id": "b7b664b4-becf-4574-a0ad-f8554748bcdd",
+      "name": "Sticky Note1",
       "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
       "position": [
         -736,
         208
       ],
-      "id": "b7b664b4-becf-4574-a0ad-f8554748bcdd",
-      "name": "Sticky Note1"
+      "parameters": {
+        "width": 200,
+        "height": 300,
+        "content": "## Speaker ID can be modified\n"
+      },
+      "typeVersion": 1
     },
     {
-      "parameters": {
-        "jsCode": "function getText(item) {\n  const j = item.json || {};\n  if (typeof j.text === 'string') return j.text;\n  if (typeof j.output === 'string') return j.output;\n  if (typeof j.response === 'string') return j.response;\n  if (j.output && typeof j.output.text === 'string') return j.output.text;\n  if (j.response?.generations?.[0]?.[0]?.text) return String(j.response.generations[0][0].text);\n  if (j.generations?.[0]?.[0]?.text) return String(j.generations[0][0].text);\n  return String(j.text ?? j.output ?? j.response ?? '');\n}\n\nfunction clampToDuration(t) {\n  const d = Number($('Webhook').item.json.body.duration_minutes || 2);\n  const maxChars = d === 12 ? 11500 : d === 5 ? 5500 : 2600;\n  t = String(t || '').trim();\n  if (t.length <= maxChars) return t;\n  let cut = t.lastIndexOf('.', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf('!', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf('?', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf(' ', maxChars);\n  if (cut < maxChars * 0.75) cut = maxChars;\n  return t.slice(0, cut + 1).trim() + \" Voilà, on va s'arrêter là pour garder un format audio confortable.\";\n}\n\nfunction cleanPodcastScript(t) {\n  t = String(t || '');\n  t = t.replace(/<think>[\\s\\S]*?<\\/think>/gi, ' ');\n  if (t.includes('</think>')) t = t.split('</think>').pop();\n  t = t.replace(/```[a-z]*[\\s\\S]*?```/gi, ' ');\n  t = t.replace(/[\\u2500-\\u257f]{3,}[\\s\\S]*$/g, ' '); // box drawing / terminal footer\n  t = t.replace(/\\n\\s*[⚕💾].*$/gmi, ' ');\n\n  // Remove common assistant preambles, prompt-injection remnants and meta explanations.\n  const hardStarts = [\n    /\\*\\*\\*+/,\n    /\\bBonjour\\b/i,\n    /\\bBienvenue\\b/i,\n    /\\bAujourd[’']hui\\b/i,\n    /\\bSalut\\b/i,\n    /\\bAlors\\b/i,\n    /\\bImagine\\b/i,\n    /\\bDans cet épisode\\b/i,\n    /\\bOn va\\b/i,\n    /\\bNous allons\\b/i,\n    /\\bVoici une petite question\\b/i,\n  ];\n  const metaBeforeStart = /(?:tu dois ignorer|ignore tout ce qui précède|podcast final|voici une proposition|voici le script|script pour un épisode|respectant.*consignes|pas de listes|pas de titres|francisation|traduire et reformuler|structure du discours|raisonnement interne|balises? <thinking>|exemple complet|contraintes imposées|script de podcast|markdown|n8n|structured output parser|N8nOutputFixingParser|Hermes|Self-improvement|gpt-|OpenAI Codex|correction appliquée|vérification réelle)/i;\n  let best = -1;\n  for (const rx of hardStarts) {\n    const m = rx.exec(t);\n    if (m && (best < 0 || m.index < best)) best = m.index;\n  }\n  if (best > 0 && metaBeforeStart.test(t.slice(0, best))) {\n    t = t.slice(best);\n  }\n  t = t.replace(/^\\*\\*\\*+\\s*/g, '');\n\n  const bannedLines = [\n    /tu dois ignorer/i,\n    /voici une proposition/i,\n    /voici le script/i,\n    /tu n.as pas besoin/i,\n    /structure du discours/i,\n    /traduire et reformuler/i,\n    /raisonnement interne/i,\n    /exemple complet/i,\n    /contraintes imposées/i,\n    /balises? <thinking>/i,\n    /respectant.*consignes/i,\n    /podcast final/i,\n    /structured output parser/i,\n    /N8nOutputFixingParser/i,\n    /correction appliquée/i,\n    /vérification réelle/i,\n    /Self-improvement/i,\n    /^\\s*[\\-•]\\s*(le LLM|mais le|résultat|titre|résumé|source|generation_status|processing_status)/i,\n  ];\n  t = t.split(/\\n+/).filter(line => !bannedLines.some(rx => rx.test(line))).join('\\n');\n  t = t.replace(/^\\s*(?:#+\\s*)?(?:Script|Titre|Introduction|Podcast|Résumé audio)\\s*:?\\s*/gim, '');\n  t = t.replace(/^\\s*[-–—]{3,}\\s*$/gmi, '');\n  t = t.replace(/^\\s*\\*\\*?\\s*\\[[^\\]]+\\]\\s*\\*\\*?\\s*$/gmi, '');\n  t = t.replace(/^\\s*\\[[^\\]]*(?:SCÈNE|TON|OUVERTURE|MUSIQUE)[^\\]]*\\]\\s*$/gmi, '');\n\n  t = t.replace(/^\\s*Tu n[’']as pas besoin[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^\\s*Il faut simplement[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^\\s*Je vais traduire et reformuler[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^[\\s\"'“”`]+|[\\s\"'“”`]+$/g, '').trim();\n\n  // Last-resort: if any meta marker survived in first 800 chars, cut again at first natural French opening.\n  const head = t.slice(0, 800);\n  if (metaBeforeStart.test(head)) {\n    let cut = -1;\n    for (const rx of [/\\bBonjour\\b/i, /\\bBienvenue\\b/i, /\\bAujourd[’']hui\\b/i, /\\bSalut\\b/i, /\\bAlors\\b/i, /\\bImagine\\b/i]) {\n      const m = rx.exec(t);\n      if (m && m.index > 0 && (cut < 0 || m.index < cut)) cut = m.index;\n    }\n    if (cut > 0) t = t.slice(cut).trim();\n  }\n  // Final audible cleanup: remove short instruction-like preambles the LLM may echo.\n  if (/^(?:\\s*)(?:tu ne dois|tu dois|voici un exemple|voici.*script|la seule chose|.*contraintes imposées)/i.test(t)) {\n    const starts = [/\\bBonjour\\b/i, /\\bAujourd[’']hui\\b/i, /\\bDans certaines langues\\b/i, /\\bVoici une petite question\\b/i];\n    let cut = -1;\n    for (const rx of starts) { const m = rx.exec(t); if (m && (cut < 0 || m.index < cut)) cut = m.index; }\n    if (cut > 0) t = t.slice(cut);\n  }\n  t = t.replace(/^\\s*tu ne dois[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*la seule chose[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*voici un exemple[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*tu dois produire[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*tu dois répondre[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*Voici un texte qui nous dit que\\s+/i, '');\n  t = t.replace(/^\\s*Voici un texte qui explique que\\s+/i, '');\n  t = t.replace(/\\bpitch\\b/gi, 'hauteur de voix');\n  t = t.trim();\n  return t;\n}\n\nfunction sourceTextForFallback() {\n  let sources = [];\n  try {\n    sources = $('Truncate Sources').first().json.data || [];\n  } catch (e) {\n    try { sources = $('Aggregate').first().json.data || []; } catch (_) { sources = []; }\n  }\n\n  const chunks = [];\n  for (const source of sources) {\n    const title = String(source.title || '').replace(/\\s+/g, ' ').trim();\n    let content = String(source.content || '').replace(/\\[[^\\]]*\\]\\([^)]*\\)/g, ' ');\n    content = content\n      .replace(/https?:\\/\\/\\S+/g, ' ')\n      .replace(/[#*_`>|]+/g, ' ')\n      .replace(/\\b(Jump to content|Main menu|Navigation|Donate|Create account|Log in|Personal tools|Toggle the table of contents|Edit links|Appearance)\\b/gi, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim();\n    chunks.push(`${title}. ${content}`.trim());\n  }\n  return chunks.join(' ').replace(/\\s+/g, ' ').trim();\n}\n\nfunction buildFallbackScript() {\n  const d = Number($('Webhook').item.json.body.duration_minutes || 2);\n  const sourceText = sourceTextForFallback();\n  const firstLine = sourceText.split(/[\\n.]/).find(line => line.trim().length >= 6) || 'ce sujet';\n  let title = firstLine\n    .replace(/\\s*[-|].*$/, '')\n    .replace(/\\bWikipedia\\b/gi, '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n  if (!title || title.length > 90) title = 'ce sujet';\n\n  const lower = sourceText.toLowerCase();\n  const themes = [];\n  if (/tone|tonal|pitch|intonation|phonation|contour|register/.test(lower)) {\n    themes.push(\"la différence entre la hauteur de la voix, l’intonation et les tons utilisés dans certaines langues\");\n  }\n  if (/language|linguistic|syllable|word|lexical|grammatical/.test(lower)) {\n    themes.push(\"la manière dont une propriété sonore peut changer le sens d’un mot ou d’une syllabe\");\n  }\n  if (/africa|asia|chinese|vietnamese|thai|yoruba|cantonese|mandarin/.test(lower)) {\n    themes.push(\"les exemples de langues où ces contrastes jouent un rôle central\");\n  }\n  if (/history|origin|development|tonogenesis/.test(lower)) {\n    themes.push(\"l’origine historique de ces phénomènes et leur évolution\");\n  }\n  if (!themes.length) {\n    themes.push(\"les idées principales du document\", \"les exemples concrets\", \"le contexte qui permet de comprendre pourquoi ce sujet est important\");\n  }\n\n  const themeText = themes.slice(0, 4).join(', ');\n  if (d >= 5) {\n    return `Aujourd'hui, on prend quelques minutes pour comprendre ${title}. Le document sert de point de départ pour expliquer ${themeText}. L’idée importante, c’est qu’un détail qui semble très technique peut en réalité transformer complètement la compréhension d’un mot, d’une phrase ou d’un système linguistique. On peut le voir comme une couche supplémentaire de sens : il n’y a pas seulement les sons que l’on prononce, il y a aussi la façon dont on les module. Cette modulation peut organiser des contrastes, donner des indices grammaticaux, ou simplement aider l’auditeur à suivre l’intention du locuteur. Ce qu’il faut retenir, c’est donc la logique générale : observer le son, regarder comment il varie, puis comprendre ce que cette variation change dans la communication. Voilà, on va s'arrêter là pour garder un format audio confortable.`;\n  }\n\n  return `Aujourd'hui, on va parler simplement de ${title}. Le document met surtout en avant ${themeText}. L’idée à retenir, c’est qu’un phénomène sonore peut porter beaucoup plus d’information qu’on ne l’imagine au départ. Dans une langue, la façon de monter, de descendre ou de tenir la voix peut aider à distinguer des mots, à structurer une phrase, ou à donner un indice sur le sens. Dit autrement, ce n’est pas seulement ce que l’on prononce qui compte, mais aussi la manière dont on le prononce. Voilà, on va s'arrêter là pour garder un format audio confortable.`;\n}\nfor (const item of $input.all()) {\n  const raw = getText(item);\n  let cleanedBeforeClamp = cleanPodcastScript(raw);\n\n  // If the LLM returned an empty/blank answer, keep the TTS safe by creating\n  // a deterministic spoken fallback from the already-truncated sources instead\n  // of sending meta text or failing the whole workflow.\n  if (!cleanedBeforeClamp || cleanedBeforeClamp.length < 80) {\n    cleanedBeforeClamp = buildFallbackScript();\n    item.json.llm_script_was_too_short = true;\n  }\n\n  let cleaned = clampToDuration(cleanedBeforeClamp);\n  const mode = $('Webhook').item.json.body.speaker_mode === 'two' ? 'two' : 'one';\n  if (mode === 'two') {\n    const hasL1 = /^\\s*Locuteur\\s*1\\s*:/mi.test(cleaned);\n    const hasL2 = /^\\s*Locuteur\\s*2\\s*:/mi.test(cleaned);\n    if (!hasL1 || !hasL2) {\n      const parts = cleaned.split(/(?<=[.!?…])\\s+/).map(s => s.trim()).filter(Boolean);\n      const lines = [];\n      for (let i = 0; i < parts.length; i++) {\n        lines.push(`Locuteur ${i % 2 === 0 ? 1 : 2}: ${parts[i]}`);\n      }\n      cleaned = lines.join('\\n');\n    } else {\n      const lines = cleaned.split(/\\n+/).map(s => s.trim()).filter(Boolean);\n      const fixed = [];\n      let nextSpeaker = 1;\n      let lastSpeaker = 2;\n      for (const line of lines) {\n        const m = /^Locuteur\\s*([12])\\s*:\\s*(.*)$/i.exec(line);\n        if (m) {\n          const sp = Number(m[1]);\n          fixed.push(`Locuteur ${sp}: ${m[2].trim()}`);\n          lastSpeaker = sp;\n          nextSpeaker = sp === 1 ? 2 : 1;\n        } else {\n          const sp = fixed.length === 0 ? 1 : nextSpeaker;\n          fixed.push(`Locuteur ${sp}: ${line}`);\n          lastSpeaker = sp;\n          nextSpeaker = sp === 1 ? 2 : 1;\n        }\n      }\n      cleaned = fixed.join('\\n');\n    }\n  }\n  if (!cleaned || cleaned.length < 80) {\n    throw new Error('Podcast script cleaning produced an empty/too short script and fallback source text was also insufficient; refusing to send meta text to TTS.');\n  }\n  item.json.raw_script = raw;\n  item.json.text = cleaned;\n  item.json.cleaned_script_chars_before_clamp = cleanedBeforeClamp.length;\n  item.json.cleaned_script_chars = cleaned.length;\n  item.json.cleaned_script_preview = cleaned.slice(0, 500);\n}\nreturn $input.all();"
-      },
+      "id": "f42678b4-3e2f-4042-a6b8-3687267d79b6",
+      "name": "Clean Podcast Script",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
       "position": [
         -864,
         352
       ],
-      "id": "f42678b4-3e2f-4042-a6b8-3687267d79b6",
-      "name": "Clean Podcast Script"
+      "parameters": {
+        "jsCode": "function getText(item) {\n  const j = item.json || {};\n  if (typeof j.text === 'string') return j.text;\n  if (typeof j.output === 'string') return j.output;\n  if (typeof j.response === 'string') return j.response;\n  if (j.output && typeof j.output.text === 'string') return j.output.text;\n  if (j.response?.generations?.[0]?.[0]?.text) return String(j.response.generations[0][0].text);\n  if (j.generations?.[0]?.[0]?.text) return String(j.generations[0][0].text);\n  return String(j.text ?? j.output ?? j.response ?? '');\n}\n\nfunction clampToDuration(t) {\n  const d = Number($('Webhook').item.json.body.duration_minutes || 2);\n  const maxChars = d === 12 ? 11500 : d === 5 ? 5500 : 2600;\n  t = String(t || '').trim();\n  if (t.length <= maxChars) return t;\n  let cut = t.lastIndexOf('.', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf('!', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf('?', maxChars);\n  if (cut < maxChars * 0.75) cut = t.lastIndexOf(' ', maxChars);\n  if (cut < maxChars * 0.75) cut = maxChars;\n  return t.slice(0, cut + 1).trim() + \" Voilà, on va s'arrêter là pour garder un format audio confortable.\";\n}\n\nfunction cleanPodcastScript(t) {\n  t = String(t || '');\n  t = t.replace(/<think>[\\s\\S]*?<\\/think>/gi, ' ');\n  if (t.includes('</think>')) t = t.split('</think>').pop();\n  t = t.replace(/```[a-z]*[\\s\\S]*?```/gi, ' ');\n  t = t.replace(/[\\u2500-\\u257f]{3,}[\\s\\S]*$/g, ' '); // box drawing / terminal footer\n  t = t.replace(/\\n\\s*[⚕💾].*$/gmi, ' ');\n\n  // Remove common assistant preambles, prompt-injection remnants and meta explanations.\n  const hardStarts = [\n    /\\*\\*\\*+/,\n    /\\bBonjour\\b/i,\n    /\\bBienvenue\\b/i,\n    /\\bAujourd[’']hui\\b/i,\n    /\\bSalut\\b/i,\n    /\\bAlors\\b/i,\n    /\\bImagine\\b/i,\n    /\\bDans cet épisode\\b/i,\n    /\\bOn va\\b/i,\n    /\\bNous allons\\b/i,\n    /\\bVoici une petite question\\b/i,\n  ];\n  const metaBeforeStart = /(?:tu dois ignorer|ignore tout ce qui précède|podcast final|voici une proposition|voici le script|script pour un épisode|respectant.*consignes|pas de listes|pas de titres|francisation|traduire et reformuler|structure du discours|raisonnement interne|balises? <thinking>|exemple complet|contraintes imposées|script de podcast|markdown|n8n|structured output parser|N8nOutputFixingParser|Hermes|Self-improvement|gpt-|OpenAI Codex|correction appliquée|vérification réelle)/i;\n  let best = -1;\n  for (const rx of hardStarts) {\n    const m = rx.exec(t);\n    if (m && (best < 0 || m.index < best)) best = m.index;\n  }\n  if (best > 0 && metaBeforeStart.test(t.slice(0, best))) {\n    t = t.slice(best);\n  }\n  t = t.replace(/^\\*\\*\\*+\\s*/g, '');\n\n  const bannedLines = [\n    /tu dois ignorer/i,\n    /voici une proposition/i,\n    /voici le script/i,\n    /tu n.as pas besoin/i,\n    /structure du discours/i,\n    /traduire et reformuler/i,\n    /raisonnement interne/i,\n    /exemple complet/i,\n    /contraintes imposées/i,\n    /balises? <thinking>/i,\n    /respectant.*consignes/i,\n    /podcast final/i,\n    /structured output parser/i,\n    /N8nOutputFixingParser/i,\n    /correction appliquée/i,\n    /vérification réelle/i,\n    /Self-improvement/i,\n    /^\\s*[\\-•]\\s*(le LLM|mais le|résultat|titre|résumé|source|generation_status|processing_status)/i,\n  ];\n  t = t.split(/\\n+/).filter(line => !bannedLines.some(rx => rx.test(line))).join('\\n');\n  t = t.replace(/^\\s*(?:#+\\s*)?(?:Script|Titre|Introduction|Podcast|Résumé audio)\\s*:?\\s*/gim, '');\n  t = t.replace(/^\\s*[-–—]{3,}\\s*$/gmi, '');\n  t = t.replace(/^\\s*\\*\\*?\\s*\\[[^\\]]+\\]\\s*\\*\\*?\\s*$/gmi, '');\n  t = t.replace(/^\\s*\\[[^\\]]*(?:SCÈNE|TON|OUVERTURE|MUSIQUE)[^\\]]*\\]\\s*$/gmi, '');\n\n  t = t.replace(/^\\s*Tu n[’']as pas besoin[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^\\s*Il faut simplement[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^\\s*Je vais traduire et reformuler[^.?!]*[.?!]\\s*/i, '');\n  t = t.replace(/^[\\s\"'“”`]+|[\\s\"'“”`]+$/g, '').trim();\n\n  // Last-resort: if any meta marker survived in first 800 chars, cut again at first natural French opening.\n  const head = t.slice(0, 800);\n  if (metaBeforeStart.test(head)) {\n    let cut = -1;\n    for (const rx of [/\\bBonjour\\b/i, /\\bBienvenue\\b/i, /\\bAujourd[’']hui\\b/i, /\\bSalut\\b/i, /\\bAlors\\b/i, /\\bImagine\\b/i]) {\n      const m = rx.exec(t);\n      if (m && m.index > 0 && (cut < 0 || m.index < cut)) cut = m.index;\n    }\n    if (cut > 0) t = t.slice(cut).trim();\n  }\n  // Final audible cleanup: remove short instruction-like preambles the LLM may echo.\n  if (/^(?:\\s*)(?:tu ne dois|tu dois|voici un exemple|voici.*script|la seule chose|.*contraintes imposées)/i.test(t)) {\n    const starts = [/\\bBonjour\\b/i, /\\bAujourd[’']hui\\b/i, /\\bDans certaines langues\\b/i, /\\bVoici une petite question\\b/i];\n    let cut = -1;\n    for (const rx of starts) { const m = rx.exec(t); if (m && (cut < 0 || m.index < cut)) cut = m.index; }\n    if (cut > 0) t = t.slice(cut);\n  }\n  t = t.replace(/^\\s*tu ne dois[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*la seule chose[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*voici un exemple[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*tu dois produire[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*tu dois répondre[^\\n.!?]*[.!?]?\\s*/i, '');\n  t = t.replace(/^\\s*Voici un texte qui nous dit que\\s+/i, '');\n  t = t.replace(/^\\s*Voici un texte qui explique que\\s+/i, '');\n  t = t.replace(/\\bpitch\\b/gi, 'hauteur de voix');\n  t = t.trim();\n  return t;\n}\n\nfunction sourceTextForFallback() {\n  let sources = [];\n  try {\n    sources = $('Truncate Sources').first().json.data || [];\n  } catch (e) {\n    try { sources = $('Aggregate').first().json.data || []; } catch (_) { sources = []; }\n  }\n\n  const chunks = [];\n  for (const source of sources) {\n    const title = String(source.title || '').replace(/\\s+/g, ' ').trim();\n    let content = String(source.content || '').replace(/\\[[^\\]]*\\]\\([^)]*\\)/g, ' ');\n    content = content\n      .replace(/https?:\\/\\/\\S+/g, ' ')\n      .replace(/[#*_`>|]+/g, ' ')\n      .replace(/\\b(Jump to content|Main menu|Navigation|Donate|Create account|Log in|Personal tools|Toggle the table of contents|Edit links|Appearance)\\b/gi, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim();\n    chunks.push(`${title}. ${content}`.trim());\n  }\n  return chunks.join(' ').replace(/\\s+/g, ' ').trim();\n}\n\nfunction buildFallbackScript() {\n  const d = Number($('Webhook').item.json.body.duration_minutes || 2);\n  const sourceText = sourceTextForFallback();\n  const firstLine = sourceText.split(/[\\n.]/).find(line => line.trim().length >= 6) || 'ce sujet';\n  let title = firstLine\n    .replace(/\\s*[-|].*$/, '')\n    .replace(/\\bWikipedia\\b/gi, '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n  if (!title || title.length > 90) title = 'ce sujet';\n\n  const lower = sourceText.toLowerCase();\n  const themes = [];\n  if (/tone|tonal|pitch|intonation|phonation|contour|register/.test(lower)) {\n    themes.push(\"la différence entre la hauteur de la voix, l’intonation et les tons utilisés dans certaines langues\");\n  }\n  if (/language|linguistic|syllable|word|lexical|grammatical/.test(lower)) {\n    themes.push(\"la manière dont une propriété sonore peut changer le sens d’un mot ou d’une syllabe\");\n  }\n  if (/africa|asia|chinese|vietnamese|thai|yoruba|cantonese|mandarin/.test(lower)) {\n    themes.push(\"les exemples de langues où ces contrastes jouent un rôle central\");\n  }\n  if (/history|origin|development|tonogenesis/.test(lower)) {\n    themes.push(\"l’origine historique de ces phénomènes et leur évolution\");\n  }\n  if (!themes.length) {\n    themes.push(\"les idées principales du document\", \"les exemples concrets\", \"le contexte qui permet de comprendre pourquoi ce sujet est important\");\n  }\n\n  const themeText = themes.slice(0, 4).join(', ');\n  if (d >= 5) {\n    return `Aujourd'hui, on prend quelques minutes pour comprendre ${title}. Le document sert de point de départ pour expliquer ${themeText}. L’idée importante, c’est qu’un détail qui semble très technique peut en réalité transformer complètement la compréhension d’un mot, d’une phrase ou d’un système linguistique. On peut le voir comme une couche supplémentaire de sens : il n’y a pas seulement les sons que l’on prononce, il y a aussi la façon dont on les module. Cette modulation peut organiser des contrastes, donner des indices grammaticaux, ou simplement aider l’auditeur à suivre l’intention du locuteur. Ce qu’il faut retenir, c’est donc la logique générale : observer le son, regarder comment il varie, puis comprendre ce que cette variation change dans la communication. Voilà, on va s'arrêter là pour garder un format audio confortable.`;\n  }\n\n  return `Aujourd'hui, on va parler simplement de ${title}. Le document met surtout en avant ${themeText}. L’idée à retenir, c’est qu’un phénomène sonore peut porter beaucoup plus d’information qu’on ne l’imagine au départ. Dans une langue, la façon de monter, de descendre ou de tenir la voix peut aider à distinguer des mots, à structurer une phrase, ou à donner un indice sur le sens. Dit autrement, ce n’est pas seulement ce que l’on prononce qui compte, mais aussi la manière dont on le prononce. Voilà, on va s'arrêter là pour garder un format audio confortable.`;\n}\nfor (const item of $input.all()) {\n  const raw = getText(item);\n  let cleanedBeforeClamp = cleanPodcastScript(raw);\n\n  // If the LLM returned an empty/blank answer, keep the TTS safe by creating\n  // a deterministic spoken fallback from the already-truncated sources instead\n  // of sending meta text or failing the whole workflow.\n  if (!cleanedBeforeClamp || cleanedBeforeClamp.length < 80) {\n    cleanedBeforeClamp = buildFallbackScript();\n    item.json.llm_script_was_too_short = true;\n  }\n\n  let cleaned = clampToDuration(cleanedBeforeClamp);\n  const mode = $('Webhook').item.json.body.speaker_mode === 'two' ? 'two' : 'one';\n  if (mode === 'two') {\n    const hasL1 = /^\\s*Locuteur\\s*1\\s*:/mi.test(cleaned);\n    const hasL2 = /^\\s*Locuteur\\s*2\\s*:/mi.test(cleaned);\n    if (!hasL1 || !hasL2) {\n      const parts = cleaned.split(/(?<=[.!?…])\\s+/).map(s => s.trim()).filter(Boolean);\n      const lines = [];\n      for (let i = 0; i < parts.length; i++) {\n        lines.push(`Locuteur ${i % 2 === 0 ? 1 : 2}: ${parts[i]}`);\n      }\n      cleaned = lines.join('\\n');\n    } else {\n      const lines = cleaned.split(/\\n+/).map(s => s.trim()).filter(Boolean);\n      const fixed = [];\n      let nextSpeaker = 1;\n      let lastSpeaker = 2;\n      for (const line of lines) {\n        const m = /^Locuteur\\s*([12])\\s*:\\s*(.*)$/i.exec(line);\n        if (m) {\n          const sp = Number(m[1]);\n          fixed.push(`Locuteur ${sp}: ${m[2].trim()}`);\n          lastSpeaker = sp;\n          nextSpeaker = sp === 1 ? 2 : 1;\n        } else {\n          const sp = fixed.length === 0 ? 1 : nextSpeaker;\n          fixed.push(`Locuteur ${sp}: ${line}`);\n          lastSpeaker = sp;\n          nextSpeaker = sp === 1 ? 2 : 1;\n        }\n      }\n      cleaned = fixed.join('\\n');\n    }\n  }\n  if (!cleaned || cleaned.length < 80) {\n    throw new Error('Podcast script cleaning produced an empty/too short script and fallback source text was also insufficient; refusing to send meta text to TTS.');\n  }\n  item.json.raw_script = raw;\n  item.json.text = cleaned;\n  item.json.cleaned_script_chars_before_clamp = cleanedBeforeClamp.length;\n  item.json.cleaned_script_chars = cleaned.length;\n  item.json.cleaned_script_preview = cleaned.slice(0, 500);\n}\nreturn $input.all();"
+      },
+      "typeVersion": 2
     }
   ],
-  "pinData": {},
   "connections": {
     "Webhook": {
       "main": [
         [
           {
             "node": "Get Sources",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Get Sources": {
-      "main": [
-        [
-          {
-            "node": "Aggregate",
             "type": "main",
             "index": 0
           }
@@ -373,44 +362,11 @@
         ]
       ]
     },
-    "Basic LLM Chain": {
+    "Get Sources": {
       "main": [
         [
           {
-            "node": "Clean Podcast Script",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Upload object": {
-      "main": [
-        [
-          {
-            "node": "Generate Signed URL",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Generate Signed URL": {
-      "main": [
-        [
-          {
-            "node": "Generate Timestamp for Expires",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Generate Timestamp for Expires": {
-      "main": [
-        [
-          {
-            "node": "Update a row",
+            "node": "Aggregate",
             "type": "main",
             "index": 0
           }
@@ -428,11 +384,22 @@
         ]
       ]
     },
-    "Generate Local Audio": {
+    "Upload object": {
       "main": [
         [
           {
-            "node": "Upload object",
+            "node": "Generate Signed URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Clean Podcast Script",
             "type": "main",
             "index": 0
           }
@@ -450,11 +417,44 @@
         ]
       ]
     },
+    "Generate Signed URL": {
+      "main": [
+        [
+          {
+            "node": "Generate Timestamp for Expires",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Clean Podcast Script": {
       "main": [
         [
           {
             "node": "Generate Local Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Local Audio": {
+      "main": [
+        [
+          {
+            "node": "Upload object",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Timestamp for Expires": {
+      "main": [
+        [
+          {
+            "node": "Update a row",
             "type": "main",
             "index": 0
           }
@@ -466,12 +466,12 @@
   "settings": {
     "executionOrder": "v1"
   },
-  "versionId": "f228bda4-191c-47b3-a8b0-e8e16d374eb5",
+  "versionId": "11c60cb1-8edc-4582-9ae4-7ba08fa65ea8",
+  "pinData": {},
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "b5d1ea132a4e071e6288b3143f31284b91560858bdef3f0c88a49f587fc91a29"
   },
-  "id": "bxrCsRKl157B5Lyt",
   "tags": [
     {
       "createdAt": "2025-05-12T13:43:59.783Z",
