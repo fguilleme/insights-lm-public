@@ -3,8 +3,9 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card } from '@/components/ui/card';
+import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video } from 'lucide-react';
+import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video, ChevronLeft, ChevronRight, XCircle } from 'lucide-react';
 import { useNotes, Note } from '@/hooks/useNotes';
 import { useAudioOverview } from '@/hooks/useAudioOverview';
 import { useVideoOverview } from '@/hooks/useVideoOverview';
@@ -35,9 +36,15 @@ const StudioSidebar = ({
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [selectedVideoAspect, setSelectedVideoAspect] = useState<'landscape' | 'portrait'>('landscape');
-  const [selectedVideoInterval, setSelectedVideoInterval] = useState('8');
+  const [selectedVideoInterval, setSelectedVideoInterval] = useState('30');
+  const [selectedImageSteps, setSelectedImageSteps] = useState('32');
+  const [selectedImageProvider, setSelectedImageProvider] = useState<'auto' | 'lens' | 'local' | 'fal'>('local');
   const [videoAudioSource, setVideoAudioSource] = useState<'generated' | 'upload'>('generated');
   const [importedVideoAudioFile, setImportedVideoAudioFile] = useState<File | null>(null);
+  const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
+  const [editedSlideDescription, setEditedSlideDescription] = useState('');
+  const [isRegeneratingSlide, setIsRegeneratingSlide] = useState(false);
+  const [isResettingVideo, setIsResettingVideo] = useState(false);
   const {
     notes,
     isLoading,
@@ -68,7 +75,8 @@ const StudioSidebar = ({
     isGeneratingVideo,
     videoGenerationStatus,
     checkVideoExpiry,
-    videoProgress
+    videoProgress,
+    resetVideoState
   } = useVideoOverview(notebookId);
   const queryClient = useQueryClient();
   const notebook = notebooks?.find(n => n.id === notebookId);
@@ -78,6 +86,9 @@ const StudioSidebar = ({
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
+  const videoSlides = Array.isArray((notebook as any)?.video_overview_slides) ? (notebook as any).video_overview_slides : [];
+  const currentSlide = videoSlides[currentSlideIndex] || null;
+  const previewUrl = currentSlide?.image_url || (notebook as any)?.video_overview_preview_url;
   
   // Check if at least one source has been successfully processed
   const hasProcessedSource = sources?.some(source => source.processing_status === 'completed') || false;
@@ -101,6 +112,74 @@ const StudioSidebar = ({
 
     return () => clearInterval(interval);
   }, [notebookId, notebook?.audio_overview_url, notebook?.audio_url_expires_at, autoRefreshIfExpired, checkAudioExpiry]);
+
+  useEffect(() => {
+    if (currentSlideIndex >= videoSlides.length && videoSlides.length > 0) {
+      setCurrentSlideIndex(videoSlides.length - 1);
+    }
+  }, [currentSlideIndex, videoSlides.length]);
+
+  useEffect(() => {
+    setEditedSlideDescription(currentSlide?.description || '');
+  }, [currentSlide?.description, currentSlideIndex]);
+
+  useEffect(() => {
+    const hasPendingSlide = videoSlides.some((slide: any) => slide?.status === 'pending_regeneration' || slide?.status === 'regenerating');
+    if (!hasPendingSlide) return;
+    const interval = setInterval(() => {
+      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [videoSlides, queryClient]);
+
+  const handleRegenerateCurrentSlide = async () => {
+    if (!notebookId || !currentSlide) return;
+    setIsRegeneratingSlide(true);
+    try {
+      const res = await fetch('/video-api/v1/video/regenerate-slide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notebook_id: notebookId,
+          index: currentSlideIndex,
+          description: editedSlideDescription,
+          style: selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
+          image_steps: Number(selectedImageSteps),
+          image_provider: selectedImageProvider,
+          slides: videoSlides,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    } catch (error) {
+      console.error('Slide regeneration failed', error);
+      alert('Impossible de régénérer cette image.');
+    } finally {
+      setIsRegeneratingSlide(false);
+    }
+  };
+
+  const handleResetVideoGeneration = async () => {
+    if (!notebookId) return;
+    const isCancelling = currentVideoStatus === 'generating' || isGeneratingVideo;
+    setIsResettingVideo(true);
+    try {
+      const res = await fetch(`/video-api/v1/video/${isCancelling ? 'cancel' : 'reset'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notebook_id: notebookId, slides: videoSlides }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      resetVideoState();
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    } catch (error) {
+      console.error(isCancelling ? 'Video cancel failed' : 'Video reset failed', error);
+      alert(isCancelling ? 'Impossible d’annuler la génération vidéo.' : 'Impossible de réinitialiser la génération vidéo.');
+    } finally {
+      setIsResettingVideo(false);
+    }
+  };
 
   const handleCreateNote = () => {
     setIsCreatingNote(true);
@@ -184,9 +263,22 @@ const StudioSidebar = ({
   ];
 
   const videoIntervalOptions = [
-    { value: '5', label: 'Toutes les 5 s' },
-    { value: '8', label: 'Toutes les 8 s' },
     { value: '10', label: 'Toutes les 10 s' },
+    { value: '20', label: 'Toutes les 20 s' },
+    { value: '30', label: 'Toutes les 30 s' },
+  ];
+
+  const imageStepOptions = [
+    { value: '20', label: '20 steps' },
+    { value: '32', label: '32 steps' },
+    { value: '40', label: '40 steps' },
+  ];
+
+  const imageProviderOptions = [
+    { value: 'local', label: 'Local Flux2 Klein' },
+    { value: 'fal', label: 'FAL.ai' },
+    { value: 'auto', label: 'Auto (Flux2 → FAL)' },
+    { value: 'lens', label: 'Local Lens — expérimental' },
   ];
 
   useEffect(() => {
@@ -216,6 +308,8 @@ const StudioSidebar = ({
         style: selectedVideoStyle,
         aspect: selectedVideoAspect,
         intervalSeconds: Number(selectedVideoInterval),
+        imageSteps: Number(selectedImageSteps),
+        imageProvider: selectedImageProvider,
         audioSource: videoAudioSource,
         importedAudioFile: importedVideoAudioFile
       });
@@ -459,6 +553,43 @@ const StudioSidebar = ({
             <h3 className="font-medium text-gray-900">Vidéo illustrée</h3>
           </div>
 
+          {(previewUrl || currentSlide) && <div className="space-y-3 mb-3 rounded-md border border-gray-200 p-2 bg-white">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-gray-700">
+                Preview image {videoSlides.length > 0 ? `${currentSlideIndex + 1}/${videoSlides.length}` : ''}
+                {currentSlide?.status === 'pending_regeneration' && <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-amber-800">à régénérer</span>}
+                {currentSlide?.status === 'regenerating' && <span className="ml-2 rounded bg-blue-100 px-2 py-0.5 text-blue-800">régénération...</span>}
+                {currentSlide?.status === 'regeneration_failed' && <span className="ml-2 rounded bg-red-100 px-2 py-0.5 text-red-800">échec régénération</span>}
+              </p>
+              {videoSlides.length > 1 && <div className="flex gap-1">
+                <Button variant="outline" size="sm" className="h-7 px-2" onClick={() => setCurrentSlideIndex(Math.max(0, currentSlideIndex - 1))} disabled={currentSlideIndex <= 0}>
+                  <ChevronLeft className="h-3 w-3" />
+                </Button>
+                <Button variant="outline" size="sm" className="h-7 px-2" onClick={() => setCurrentSlideIndex(Math.min(videoSlides.length - 1, currentSlideIndex + 1))} disabled={currentSlideIndex >= videoSlides.length - 1}>
+                  <ChevronRight className="h-3 w-3" />
+                </Button>
+              </div>}
+            </div>
+            {previewUrl && <img
+              src={previewUrl}
+              alt="Preview image vidéo"
+              className={`w-full rounded-md bg-black object-contain ${selectedVideoAspect === 'portrait' ? 'max-h-[420px]' : ''}`}
+            />}
+            {currentSlide && <div className="space-y-2">
+              <Label className="text-xs font-medium text-gray-700">Description de l’image</Label>
+              <Textarea
+                value={editedSlideDescription}
+                onChange={(event) => setEditedSlideDescription(event.target.value)}
+                className="min-h-[96px] text-xs"
+                placeholder="Décris l’image à générer..."
+              />
+              {currentSlide.text && <p className="text-[11px] text-gray-500 line-clamp-3">Audio : {currentSlide.text}</p>}
+              <Button size="sm" variant="outline" onClick={handleRegenerateCurrentSlide} disabled={isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' || !editedSlideDescription.trim()} className="w-full">
+                {isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération en file...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image</>}
+              </Button>
+            </div>}
+          </div>}
+
           {hasValidVideo && <div className="space-y-3 mb-3">
             <video
               src={notebook.video_overview_url}
@@ -489,6 +620,16 @@ const StudioSidebar = ({
               </div>
             </div>}
 
+            {(currentVideoStatus === 'generating' || currentVideoStatus === 'failed' || videoSlides.some((slide: any) => slide?.status === 'pending_regeneration' || slide?.status === 'regenerating')) && <Button
+              size="sm"
+              variant="outline"
+              onClick={handleResetVideoGeneration}
+              disabled={isResettingVideo}
+              className={`w-full mb-3 ${currentVideoStatus === 'generating' ? 'border-red-300 text-red-800 hover:bg-red-50' : 'border-amber-300 text-amber-800 hover:bg-amber-50'}`}
+            >
+              {isResettingVideo ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />{currentVideoStatus === 'generating' ? 'Annulation...' : 'Réinitialisation...'}</> : currentVideoStatus === 'generating' ? <><XCircle className="h-4 w-4 mr-2" />Annuler la génération</> : <><RefreshCw className="h-4 w-4 mr-2" />Reset génération vidéo bloquée</>}
+            </Button>}
+
             <div className="mb-3 space-y-3">
               <div className="space-y-1.5">
                 <Label htmlFor="video-audio-source-select" className="text-xs font-medium text-gray-700">Audio de la vidéo</Label>
@@ -508,7 +649,7 @@ const StudioSidebar = ({
                 <input
                   id="video-audio-file"
                   type="file"
-                  accept="audio/mpeg,audio/wav,audio/mp4,audio/m4a,.mp3,.wav,.m4a,.mp4"
+                  accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/m4a,audio/x-m4a,audio/aac,audio/x-aac,.mp3,.wav,.m4a,.mp4,.aac"
                   onChange={handleImportedVideoAudioChange}
                   disabled={isGeneratingVideo || currentVideoStatus === 'generating'}
                   className="block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white hover:file:bg-slate-800"
@@ -553,6 +694,36 @@ const StudioSidebar = ({
                   </Select>
                 </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="image-provider-select" className="text-xs font-medium text-gray-700">Modèle image</Label>
+                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                    <SelectTrigger id="image-provider-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Modèle" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {imageProviderOptions.map(provider => <SelectItem key={provider.value} value={provider.value}>{provider.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="image-steps-select" className="text-xs font-medium text-gray-700">Qualité image</Label>
+                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                    <SelectTrigger id="image-steps-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Steps" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {imageStepOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {selectedImageProvider === 'lens' && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
+                Lens est instable sur cette machine : à utiliser seul, une image à la fois. Évite pendant une génération vidéo.
+              </p>}
             </div>
 
             <Button size="sm" onClick={handleGénérerVideo} disabled={!canGenerateVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">

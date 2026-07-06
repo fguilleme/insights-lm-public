@@ -8,6 +8,8 @@ export interface GenerateVideoOverviewOptions {
   style?: string;
   aspect?: 'landscape' | 'portrait';
   intervalSeconds?: number;
+  imageSteps?: number;
+  imageProvider?: 'auto' | 'lens' | 'local' | 'fal';
   audioSource?: 'generated' | 'upload';
   importedAudioFile?: File | null;
 }
@@ -16,8 +18,11 @@ const getAudioContentType = (file: File): string => {
   const ext = file.name.split('.').pop()?.toLowerCase();
   if (ext === 'mp3') return 'audio/mpeg';
   if (ext === 'wav') return 'audio/wav';
-  if (ext === 'm4a') return 'audio/m4a';
+  // M4A is an MPEG-4 audio container. Browsers may report audio/x-m4a;
+  // Supabase/storage accepts it too, but audio/mp4 is the safest upload header.
+  if (ext === 'm4a') return 'audio/mp4';
   if (ext === 'mp4') return 'audio/mp4';
+  if (ext === 'aac') return 'audio/aac';
   return file.type || 'audio/mpeg';
 };
 
@@ -88,7 +93,7 @@ export const useVideoOverview = (notebookId?: string) => {
   }, [notebookId, queryClient, toast]);
 
   const generateVideoOverview = useMutation({
-    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
+    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
       setIsGeneratingVideo(true);
       setVideoGenerationStatus('generating');
 
@@ -119,6 +124,8 @@ export const useVideoOverview = (notebookId?: string) => {
           style,
           aspect,
           intervalSeconds,
+          imageSteps,
+          imageProvider,
           audioSource,
           audioPath,
         },
@@ -146,11 +153,18 @@ export const useVideoOverview = (notebookId?: string) => {
     return new Date(expiresAt) <= new Date();
   };
 
+  const resetVideoState = () => {
+    setIsGeneratingVideo(false);
+    setVideoGenerationStatus('failed');
+    setVideoProgress(null);
+  };
+
   return {
     generateVideoOverview: (options: GenerateVideoOverviewOptions) => generateVideoOverview.mutate(options),
     isGeneratingVideo: isGeneratingVideo || generateVideoOverview.isPending,
     videoGenerationStatus,
     checkVideoExpiry,
     videoProgress,
+    resetVideoState,
   };
 };

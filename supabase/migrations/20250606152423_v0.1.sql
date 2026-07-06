@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS public.notebooks (
     audio_overview_generation_status text,
     audio_overview_url text,
     audio_url_expires_at timestamp with time zone,
+    video_overview_generation_status text,
+    video_overview_url text,
+    video_url_expires_at timestamp with time zone,
+    video_overview_style text,
+    video_overview_aspect text,
+    video_overview_interval_seconds integer,
+    video_overview_progress text,
+    video_overview_preview_url text,
+    video_overview_slides jsonb NOT NULL DEFAULT '[]'::jsonb,
     example_questions text[] DEFAULT '{}',
     created_at timestamp with time zone DEFAULT timezone('utc'::text, now()) NOT NULL,
     updated_at timestamp with time zone DEFAULT timezone('utc'::text, now()) NOT NULL
@@ -439,16 +448,34 @@ VALUES
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'audio/mpeg',
     'audio/wav',
+    'audio/x-wav',
     'audio/mp4',
-    'audio/m4a'
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/x-aac',
+    'audio/x-mp4a-latm'
   ]),
   
   -- Audio bucket for generated content (private)
   ('audio', 'audio', false, 104857600, ARRAY[
     'audio/mpeg',
     'audio/wav',
+    'audio/x-wav',
     'audio/mp4',
-    'audio/m4a'
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/x-aac',
+    'audio/x-mp4a-latm'
+  ]),
+
+  -- Videos bucket for generated videos and slide previews (private)
+  ('videos', 'videos', false, 209715200, ARRAY[
+    'video/mp4',
+    'image/jpeg',
+    'image/png',
+    'image/webp'
   ]),
   
   -- Public images bucket for assets (public)
@@ -513,6 +540,30 @@ USING (
 CREATE POLICY "Users can view their own audio files"
 ON storage.objects FOR SELECT
 USING (
+  bucket_id = 'audio' AND
+  (storage.foldername(name))[1]::uuid IN (
+    SELECT id FROM notebooks WHERE user_id = auth.uid()
+  )
+);
+
+CREATE POLICY "Users can upload their own audio files"
+ON storage.objects FOR INSERT
+WITH CHECK (
+  bucket_id = 'audio' AND
+  (storage.foldername(name))[1]::uuid IN (
+    SELECT id FROM notebooks WHERE user_id = auth.uid()
+  )
+);
+
+CREATE POLICY "Users can update their own audio files"
+ON storage.objects FOR UPDATE
+USING (
+  bucket_id = 'audio' AND
+  (storage.foldername(name))[1]::uuid IN (
+    SELECT id FROM notebooks WHERE user_id = auth.uid()
+  )
+)
+WITH CHECK (
   bucket_id = 'audio' AND
   (storage.foldername(name))[1]::uuid IN (
     SELECT id FROM notebooks WHERE user_id = auth.uid()

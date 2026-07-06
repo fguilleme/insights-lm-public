@@ -18,7 +18,9 @@ const allowedStyles = new Set([
 ])
 
 const allowedAspects = new Set(['landscape', 'portrait'])
-const allowedIntervals = new Set([5, 8, 10])
+const allowedIntervals = new Set([10, 20, 30])
+const allowedImageSteps = new Set([20, 32, 40])
+const allowedImageProviders = new Set(['auto', 'lens', 'local', 'fal'])
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -55,7 +57,10 @@ serve(async (req) => {
     const style = allowedStyles.has(body.style) ? body.style : 'illustration'
     const aspect = allowedAspects.has(body.aspect) ? body.aspect : 'landscape'
     const parsedInterval = Number(body.intervalSeconds)
-    const intervalSeconds = allowedIntervals.has(parsedInterval) ? parsedInterval : 8
+    const intervalSeconds = allowedIntervals.has(parsedInterval) ? parsedInterval : 30
+    const parsedImageSteps = Number(body.imageSteps)
+    const imageSteps = allowedImageSteps.has(parsedImageSteps) ? parsedImageSteps : 32
+    const imageProvider = allowedImageProviders.has(body.imageProvider) ? body.imageProvider : 'local'
     const audioSource = body.audioSource === 'upload' ? 'upload' : 'generated'
     const importedAudioPath = typeof body.audioPath === 'string' ? body.audioPath : ''
 
@@ -131,6 +136,10 @@ serve(async (req) => {
           style,
           aspect,
           intervalSeconds,
+          imageSteps,
+          imageProvider,
+          audioSource,
+          importedAudioPath,
           sourceChars: sourceText.length,
         })
 
@@ -148,6 +157,10 @@ serve(async (req) => {
             style,
             aspect,
             interval_seconds: intervalSeconds,
+            image_steps: imageSteps,
+            image_provider: imageProvider,
+            audio_source: audioSource,
+            audio_path: audioSource === 'upload' ? importedAudioPath : '',
           }),
         })
 
