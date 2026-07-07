@@ -20,6 +20,7 @@ Environment:
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -65,6 +66,11 @@ FAL_MODELS = {
     },
 }
 DEFAULT_FAL_MODEL = "flux-schnell"
+FAL_IMAGE_TO_VIDEO_MODEL = os.environ.get(
+    "FAL_IMAGE_TO_VIDEO_MODEL",
+    "fal-ai/kling-video/v2.1/standard/image-to-video",
+).strip().strip("/")
+FAL_IMAGE_TO_VIDEO_DURATION = 5
 COMFY_URL = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 COMFY_FLUX2_BLUEPRINT = os.environ.get(
     "COMFY_FLUX2_BLUEPRINT",
@@ -296,6 +302,14 @@ def remove_storage_objects(bucket: str, object_paths: list[str]) -> None:
     logging.info("Storage delete %s requested=%d deleted=%d", bucket, len(paths), deleted)
 
 
+def _video_filter(aspect: str) -> str:
+    return (
+        "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
+        if aspect == "landscape" else
+        "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2"
+    )
+
+
 def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, interval: int, out: Path) -> bytes:
     """Assemble an MP4 slideshow whose container/video duration matches the audio."""
     if not images:
@@ -312,9 +326,7 @@ def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, int
             f.write(f"file '{img}'\n")
             f.write(f"duration {slide_duration:.6f}\n")
         f.write(f"file '{images[-1]}'\n")
-    vf = ("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
-          if aspect == "landscape" else
-          "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2")
+    vf = _video_filter(aspect)
     run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
         "-i", str(audio),
@@ -324,6 +336,103 @@ def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, int
         str(out)
     ], timeout=900)
     logging.info("Video assembled: %d bytes duration=%.3fs slides=%d slide_duration=%.3fs", out.stat().st_size, audio_len, len(images), slide_duration)
+    return out.read_bytes()
+
+
+def assemble_video_from_slide_media(audio: Path, media: list[dict[str, Path | None]], aspect: str, interval: int, out: Path) -> bytes:
+    """Assemble MP4 from per-slide still images or optional short motion clips.
+
+    Motion clips are extended at mix time with a ping-pong pattern:
+    normal clip, reversed clip, normal clip, reversed clip... This avoids the
+    visible hard cut produced by a simple loop when the final frame jumps back
+    to the first frame. Slides without a clip remain static images, so
+    image-to-video is optional.
+    """
+    if not media:
+        raise ValueError("No slide media available for video assembly")
+    if not any(item.get("clip") for item in media):
+        images = [item["image"] for item in media if item.get("image")]
+        return assemble_video_from_images(audio, images, aspect, interval, out)  # type: ignore[arg-type]
+
+    audio_len = audio_duration(audio)
+    slide_duration = max(0.1, audio_len / max(1, len(media)))
+    vf = _video_filter(aspect)
+    segment_paths: list[Path] = []
+    for i, item in enumerate(media):
+        image_path = item.get("image")
+        clip_path = item.get("clip")
+        seg = out.with_name(f"segment_{i:04d}.mp4")
+        if clip_path:
+            forward = out.with_name(f"segment_{i:04d}_forward.mp4")
+            reverse = out.with_name(f"segment_{i:04d}_reverse.mp4")
+            pingpong_list = out.with_name(f"segment_{i:04d}_pingpong.txt")
+            pingpong_long = out.with_name(f"segment_{i:04d}_pingpong_long.mp4")
+
+            # Normalize the source clip first so forward/reverse segments have
+            # identical codec, pixel format, resolution and frame rate for safe
+            # concat-demuxer use.
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(clip_path),
+                "-vf", vf, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                str(forward),
+            ], timeout=900)
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(forward),
+                "-vf", "reverse", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                str(reverse),
+            ], timeout=900)
+
+            clip_duration = max(0.1, audio_duration(forward))
+            repeats = max(1, int(math.ceil(slide_duration / clip_duration)) + 1)
+            with pingpong_list.open("w", encoding="utf-8") as f:
+                for j in range(repeats):
+                    f.write(f"file '{forward if j % 2 == 0 else reverse}'\n")
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(pingpong_list),
+                "-c", "copy", str(pingpong_long),
+            ], timeout=900)
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(pingpong_long),
+                "-t", f"{slide_duration:.6f}",
+                "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                str(seg),
+            ], timeout=900)
+        elif image_path:
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-loop", "1", "-i", str(image_path),
+                "-t", f"{slide_duration:.6f}",
+                "-vf", vf, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                str(seg),
+            ], timeout=300)
+        else:
+            raise ValueError(f"Slide {i} has neither image nor clip")
+        segment_paths.append(seg)
+
+    concat = out.with_name("segments.txt")
+    with concat.open("w", encoding="utf-8") as f:
+        for seg in segment_paths:
+            f.write(f"file '{seg}'\n")
+    stitched = out.with_name("video_no_audio.mp4")
+    run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
+        "-c", "copy", str(stitched),
+    ], timeout=900)
+    run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(stitched), "-i", str(audio),
+        "-t", f"{audio_len:.3f}",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        str(out),
+    ], timeout=900)
+    logging.info(
+        "Video assembled from media: %d bytes duration=%.3fs slides=%d animated=%d slide_duration=%.3fs",
+        out.stat().st_size, audio_len, len(media), sum(1 for item in media if item.get("clip")), slide_duration,
+    )
     return out.read_bytes()
 
 
@@ -901,6 +1010,121 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: 
         return None, model_label
 
 
+def _extract_fal_video_url(data: Any) -> str:
+    """Best-effort extraction for FAL image-to-video result shapes."""
+    if not isinstance(data, dict):
+        return ""
+    video = data.get("video")
+    if isinstance(video, dict) and video.get("url"):
+        return str(video["url"])
+    if isinstance(video, str) and video.startswith("http"):
+        return video
+    videos = data.get("videos")
+    if isinstance(videos, list) and videos:
+        first = videos[0]
+        if isinstance(first, dict) and first.get("url"):
+            return str(first["url"])
+        if isinstance(first, str) and first.startswith("http"):
+            return first
+    for key in ("url", "video_url", "output_url"):
+        value = data.get(key)
+        if isinstance(value, str) and value.startswith("http"):
+            return value
+    return ""
+
+
+def generate_image_to_video_fal(
+    image_path: Path,
+    prompt: str,
+    aspect: str,
+    index: int,
+    duration: int = FAL_IMAGE_TO_VIDEO_DURATION,
+) -> tuple[bytes | None, str]:
+    """Animate a generated slide with FAL image-to-video.
+
+    The source image is sent as a data URI so it works even when local Supabase
+    signed URLs are only reachable through the nginx proxy/LAN and not by FAL.
+    """
+    fal_key = os.environ.get("FAL_KEY", "")
+    if not fal_key:
+        return None, "FAL image-to-video"
+    if not FAL_IMAGE_TO_VIDEO_MODEL:
+        return None, "FAL image-to-video"
+
+    duration = 10 if int(duration) >= 10 else 5
+    aspect_ratio = "9:16" if aspect == "portrait" else "16:9"
+    motion_prompt = re.sub(r"\s+", " ", str(prompt or "")).strip()[:900]
+    if not motion_prompt:
+        motion_prompt = "subtle cinematic documentary camera movement, natural parallax, stable composition"
+    motion_prompt = (
+        f"{motion_prompt}. Subtle cinematic motion, slow push-in, gentle parallax, "
+        "natural documentary movement, keep subjects and composition coherent, no text, no captions."
+    )
+    image_b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    image_data_uri = f"data:image/jpeg;base64,{image_b64}"
+    endpoint = FAL_IMAGE_TO_VIDEO_MODEL
+    label = f"FAL {endpoint.split('/')[-2] if '/' in endpoint else endpoint} image-to-video"
+    payload = json.dumps({
+        "prompt": motion_prompt,
+        "image_url": image_data_uri,
+        "duration": str(duration),
+        "aspect_ratio": aspect_ratio,
+        "negative_prompt": "blur, distort, low quality, captions, subtitles, typography, labels, watermark",
+        "cfg_scale": 0.5,
+    }).encode()
+    headers = {"Content-Type": "application/json", "Authorization": f"Key {fal_key}"}
+
+    try:
+        logging.info("%s prompt [%d]: %s", label, index, motion_prompt[:300])
+        submit_url = f"https://queue.fal.run/{endpoint}"
+        req = urllib.request.Request(submit_url, data=payload, headers=headers)
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            submitted = json.loads(resp.read().decode())
+
+        request_id = submitted.get("request_id") or submitted.get("requestId")
+        # Some FAL endpoints have nested route names for submit, but queue
+        # status/result URLs are rooted at the base app id. Using the full
+        # nested endpoint there returns HTTP 405 for Kling image-to-video.
+        queue_app_id = "/".join(endpoint.split("/")[:2]) if "/" in endpoint else endpoint
+        # Some fal.run endpoints may return the finished payload directly.
+        video_url = _extract_fal_video_url(submitted)
+        if not video_url and request_id:
+            status_url = f"https://queue.fal.run/{queue_app_id}/requests/{request_id}/status"
+            result_url = f"https://queue.fal.run/{queue_app_id}/requests/{request_id}"
+            deadline = time.time() + int(os.environ.get("FAL_IMAGE_TO_VIDEO_TIMEOUT", "900"))
+            last_status = "queued"
+            while time.time() < deadline:
+                time.sleep(5)
+                status_req = urllib.request.Request(status_url, headers=headers)
+                with urllib.request.urlopen(status_req, timeout=60) as status_resp:
+                    status_data = json.loads(status_resp.read().decode())
+                last_status = str(status_data.get("status") or status_data.get("state") or status_data)
+                if "COMPLETED" in last_status.upper() or "SUCCEEDED" in last_status.upper():
+                    break
+                if "FAILED" in last_status.upper() or "ERROR" in last_status.upper():
+                    raise RuntimeError(f"FAL image-to-video failed: {status_data}")
+            else:
+                raise TimeoutError(f"FAL image-to-video timed out; last status={last_status}")
+            result_req = urllib.request.Request(result_url, headers=headers)
+            with urllib.request.urlopen(result_req, timeout=120) as result_resp:
+                result_data = json.loads(result_resp.read().decode())
+            video_url = _extract_fal_video_url(result_data)
+
+        if not video_url:
+            logging.warning("FAL image-to-video returned no video URL: %s", submitted)
+            return None, label
+        video_req = urllib.request.Request(video_url, headers={"User-Agent": "InsightsLM-video-service/2.0"})
+        with urllib.request.urlopen(video_req, timeout=180) as video_resp:
+            return video_resp.read(), label
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")[:1000]
+        logging.warning("%s slide %d failed: HTTP %s %s", label, index, e.code, body)
+        return None, label
+    except Exception as e:
+        logging.warning("%s slide %d failed: %s", label, index, e)
+        return None, label
+
+
 # ---------------------------------------------------------------------------
 # Pillow fallback panels (v1-style)
 # ---------------------------------------------------------------------------
@@ -1051,6 +1275,11 @@ def build_video(payload: dict[str, Any]) -> bytes:
     if image_provider not in {"auto", "lens", "local", "fal"}:
         image_provider = "local"
     image_model = normalize_fal_model(payload.get("image_model") or payload.get("imageModel"))
+    slide_animation_mode = str(
+        payload.get("slide_animation_mode") or payload.get("slideAnimationMode") or "still"
+    ).strip().lower()
+    if slide_animation_mode not in {"still", "loop_i2v"}:
+        slide_animation_mode = "still"
     title = str(payload.get("title") or "Résumé illustré").strip()[:120]
     source_text = str(payload.get("source_text") or "")
 
@@ -1147,6 +1376,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
         logging.info("Step 4: Generating %d images...", n)
         fal_key = os.environ.get("FAL_KEY", "")
         images: list[Path] = []
+        slide_media: list[dict[str, Path | None]] = []
         slides: list[dict[str, Any]] = []
         for i, prompt in enumerate(prompts):
             raise_if_video_cancelled(notebook_id)
@@ -1182,6 +1412,23 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 logging.info("  slide %d/%d: %s image OK", i + 1, n, provider)
                 update_progress(notebook_id, f"Image {i + 1}/{n} ({provider})")
                 preview_url = upload_preview_to_supabase(notebook_id, img_path, i + 1, n, prompt, aligned[i].get("text", ""))
+                clip_path: Path | None = None
+                motion_url = ""
+                motion_storage_path = ""
+                motion_status = "not_requested"
+                motion_provider = ""
+                if slide_animation_mode == "loop_i2v":
+                    update_progress(notebook_id, f"Animation image→vidéo {i + 1}/{n}")
+                    motion_status = "generating"
+                    clip_bytes, motion_provider = generate_image_to_video_fal(img_path, prompt, aspect, i)
+                    if clip_bytes:
+                        clip_path = work / f"slide_{i:04d}_motion.mp4"
+                        clip_path.write_bytes(clip_bytes)
+                        motion_url, motion_storage_path = upload_motion_clip_to_supabase(notebook_id, clip_path, i)
+                        motion_status = "ready" if motion_url else "upload_failed"
+                    else:
+                        motion_status = "failed"
+                slide_media.append({"image": img_path, "clip": clip_path if motion_status == "ready" else None})
                 slides.append({
                     "index": i,
                     "image_url": preview_url,
@@ -1193,6 +1440,10 @@ def build_video(payload: dict[str, Any]) -> bytes:
                     "image_provider": image_provider,
                     "image_model": image_model,
                     "image_steps": image_steps,
+                    "motion_status": motion_status,
+                    "motion_provider": motion_provider,
+                    "motion_video_url": motion_url,
+                    "motion_video_path": motion_storage_path,
                     "status": "ready",
                 })
                 update_video_slides(notebook_id, slides)
@@ -1202,6 +1453,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
             draw_panel(img_path, aligned[i]["text"], style, aspect, i, n)
             images.append(img_path)
             preview_url = upload_preview_to_supabase(notebook_id, img_path, i + 1, n, prompt, aligned[i].get("text", ""))
+            slide_media.append({"image": img_path, "clip": None})
             slides.append({
                 "index": i,
                 "image_url": preview_url,
@@ -1213,6 +1465,10 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 "image_provider": image_provider,
                 "image_model": image_model,
                 "image_steps": image_steps,
+                "motion_status": "not_available",
+                "motion_provider": "",
+                "motion_video_url": "",
+                "motion_video_path": "",
                 "status": "ready",
             })
             update_video_slides(notebook_id, slides)
@@ -1221,7 +1477,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
         # Step 5: Assemble video with ffmpeg
         update_progress(notebook_id, "Assemblage de la vidéo...")
         logging.info("Step 5: Assembling MP4 with ffmpeg...")
-        return assemble_video_from_images(audio, images, aspect, interval, work / "video.mp4")
+        return assemble_video_from_slide_media(audio, slide_media, aspect, interval, work / "video.mp4")
 
 
 # ---------------------------------------------------------------------------
@@ -1307,6 +1563,36 @@ def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: 
     except Exception as e:
         logging.warning("Preview upload/update failed: %s", e)
         return ""
+
+
+def upload_motion_clip_to_supabase(notebook_id: str, clip_path: Path, slide_index: int) -> tuple[str, str]:
+    """Upload optional per-slide image-to-video clip and return (signed URL, storage path)."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key or notebook_id == "unknown":
+        return "", ""
+    object_path = f"{notebook_id}/slide_{slide_index:04d}_motion.mp4"
+    upload_url = f"{supabase_url}/storage/v1/object/videos/{object_path}"
+    req = urllib.request.Request(
+        upload_url,
+        data=clip_path.read_bytes(),
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "video/mp4",
+            "x-upsert": "true",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if resp.status not in (200, 201):
+                logging.warning("Motion clip upload returned HTTP %s", resp.status)
+                return "", ""
+        return sign_storage_url("videos", object_path, 86400), object_path
+    except Exception as e:
+        logging.warning("Motion clip upload failed: %s", e)
+        return "", ""
 
 
 def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, aspect: str, interval_seconds: int) -> str:
@@ -1589,6 +1875,7 @@ def reset_video_assets(notebook_id: str, slides: list[dict] | None = None) -> No
     if not slide_indexes:
         slide_indexes.update(range(0, 80))
     paths.extend(f"{notebook_id}/slide_{idx:04d}.jpg" for idx in sorted(slide_indexes))
+    paths.extend(f"{notebook_id}/slide_{idx:04d}_motion.mp4" for idx in sorted(slide_indexes))
     remove_storage_objects("videos", paths)
 
     patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
@@ -1659,7 +1946,7 @@ def remix_video_from_existing_assets(payload: dict[str, Any]) -> bytes:
             download_storage_object("audio", f"{notebook_id}/speech", audio)
         audio = normalize_audio_for_video(audio)
 
-        images: list[Path] = []
+        media: list[dict[str, Path | None]] = []
         total = len(ready_slides)
         for pos, slide in enumerate(ready_slides, start=1):
             index = int(slide.get("index", pos - 1))
@@ -1671,10 +1958,20 @@ def remix_video_from_existing_assets(payload: dict[str, Any]) -> bytes:
             target_w, target_h = ((1920, 1080) if aspect == "landscape" else (1080, 1920))
             pil_img = pil_img.resize((target_w, target_h), Image.LANCZOS)
             pil_img.save(img_path, "JPEG", quality=92)
-            images.append(img_path)
+            clip_path: Path | None = None
+            motion_path = str(slide.get("motion_video_path") or "").strip().lstrip("/")
+            if str(slide.get("motion_status") or "") == "ready" and motion_path:
+                try:
+                    clip_path = work / f"slide_{index:04d}_motion.mp4"
+                    update_progress(notebook_id, f"Téléchargement animation {pos}/{total}")
+                    download_storage_object("videos", motion_path, clip_path)
+                except Exception as e:
+                    logging.warning("Motion clip download failed for slide %s; using still image: %s", index, e)
+                    clip_path = None
+            media.append({"image": img_path, "clip": clip_path})
 
-        update_progress(notebook_id, "Remix audio + images...")
-        return assemble_video_from_images(audio, images, aspect, interval, work / "video.mp4")
+        update_progress(notebook_id, "Remix audio + images/animations...")
+        return assemble_video_from_slide_media(audio, media, aspect, interval, work / "video.mp4")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1704,6 +2001,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_video_sync()
         elif self.path == "/v1/video/regenerate-slide":
             self._handle_regenerate_slide()
+        elif self.path == "/v1/video/animate-slide":
+            self._handle_animate_slide()
         elif self.path == "/v1/video/remix":
             self._handle_video_remix()
         elif self.path == "/v1/video/reset":
@@ -1908,6 +2207,57 @@ class Handler(BaseHTTPRequestHandler):
             send_bytes(self, 202, json.dumps({"ok": True, "status": "regenerating", "index": index, "image_model": image_model}).encode(), "application/json")
         except Exception as e:
             logging.exception("slide regeneration failed")
+            post_error(self, 500, str(e))
+    def _handle_animate_slide(self) -> None:
+        """Generate one optional image-to-video clip for a slide preview."""
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            notebook_id = str(payload.get("notebook_id") or "unknown")
+            index = int(payload.get("index", 0))
+            description = str(payload.get("description") or "").strip()
+            aspect = str(payload.get("aspect") or "landscape")
+            raw_slides = payload.get("slides")
+            slides: list[dict[str, Any]] = raw_slides if isinstance(raw_slides, list) else []
+            if not notebook_id or notebook_id == "unknown":
+                post_error(self, 400, "notebook_id is required")
+                return
+            while len(slides) <= index:
+                slides.append({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": ""})
+            slides[index] = {**slides[index], "index": index, "motion_status": "generating"}
+            update_video_slides(notebook_id, slides)
+
+            def _bg_animate():
+                try:
+                    with tempfile.TemporaryDirectory(prefix="insightslm-motion-") as td:
+                        work = Path(td)
+                        img_path = work / f"slide_{index:04d}.jpg"
+                        clip_path = work / f"slide_{index:04d}_motion.mp4"
+                        download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", img_path)
+                        clip_bytes, provider = generate_image_to_video_fal(img_path, description or str(slides[index].get("description") or ""), aspect, index)
+                        if not clip_bytes:
+                            slides[index] = {**slides[index], "motion_status": "failed", "motion_provider": provider}
+                            update_video_slides(notebook_id, slides)
+                            return
+                        clip_path.write_bytes(clip_bytes)
+                        motion_url, motion_storage_path = upload_motion_clip_to_supabase(notebook_id, clip_path, index)
+                    slides[index] = {
+                        **slides[index],
+                        "motion_status": "ready" if motion_url else "upload_failed",
+                        "motion_provider": provider,
+                        "motion_video_url": motion_url,
+                        "motion_video_path": motion_storage_path,
+                    }
+                    update_video_slides(notebook_id, slides)
+                except Exception:
+                    logging.exception("slide animation failed")
+                    slides[index] = {**slides[index], "motion_status": "failed"}
+                    update_video_slides(notebook_id, slides)
+
+            threading.Thread(target=_bg_animate, daemon=True).start()
+            send_bytes(self, 202, json.dumps({"ok": True, "status": "generating", "index": index}).encode(), "application/json")
+        except Exception as e:
+            logging.exception("slide animation failed")
             post_error(self, 500, str(e))
 
 

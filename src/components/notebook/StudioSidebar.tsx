@@ -41,6 +41,8 @@ const StudioSidebar = ({
   const [selectedImageSteps, setSelectedImageSteps] = useState('32');
   const [selectedImageProvider, setSelectedImageProvider] = useState<'auto' | 'lens' | 'local' | 'fal'>('fal');
   const [selectedFalModel, setSelectedFalModel] = useState<'flux-schnell' | 'flux-dev' | 'nano-banana'>('flux-schnell');
+  const [selectedSlideAnimationMode, setSelectedSlideAnimationMode] = useState<'still' | 'loop_i2v'>('still');
+  const [isAnimatingSlide, setIsAnimatingSlide] = useState(false);
   const [videoAudioSource, setVideoAudioSource] = useState<'generated' | 'upload'>('generated');
   const [importedVideoAudioFile, setImportedVideoAudioFile] = useState<File | null>(null);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
@@ -150,7 +152,11 @@ const StudioSidebar = ({
   }, [currentSlideIndex, currentSlide?.style, currentSlide?.aspect, currentSlide?.image_provider, currentSlide?.image_model, currentSlide?.image_steps]);
 
   useEffect(() => {
-    const hasPendingSlide = videoSlides.some((slide: any) => slide?.status === 'pending_regeneration' || slide?.status === 'regenerating');
+    const hasPendingSlide = videoSlides.some((slide: any) =>
+      slide?.status === 'pending_regeneration' ||
+      slide?.status === 'regenerating' ||
+      slide?.motion_status === 'generating'
+    );
     if (!hasPendingSlide) return;
     const interval = setInterval(() => {
       queryClient.invalidateQueries({ queryKey: ['notebooks'] });
@@ -184,6 +190,31 @@ const StudioSidebar = ({
       alert('Impossible de régénérer cette image.');
     } finally {
       setIsRegeneratingSlide(false);
+    }
+  };
+
+  const handleAnimateCurrentSlide = async () => {
+    if (!notebookId || !currentSlide?.image_url) return;
+    setIsAnimatingSlide(true);
+    try {
+      const res = await fetch('/video-api/v1/video/animate-slide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notebook_id: notebookId,
+          index: currentSlideIndex,
+          description: editedSlideDescription || currentSlide.description || currentSlide.text || '',
+          aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
+          slides: videoSlides,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    } catch (error) {
+      console.error('Slide animation failed', error);
+      alert('Impossible de créer la vidéo courte pour cette image.');
+    } finally {
+      setIsAnimatingSlide(false);
     }
   };
 
@@ -369,6 +400,11 @@ const StudioSidebar = ({
     { value: 'nano-banana', label: 'Nano Banana' },
   ];
 
+  const slideAnimationOptions = [
+    { value: 'still', label: 'Image fixe' },
+    { value: 'loop_i2v', label: 'Image→vidéo FAL, bouclée' },
+  ];
+
   useEffect(() => {
     if (speakerMode === 'two' && selectedVoice2 === selectedVoice1) {
       const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
@@ -433,6 +469,7 @@ const StudioSidebar = ({
         imageSteps: Number(selectedImageSteps),
         imageProvider: selectedImageProvider,
         imageModel: selectedFalModel,
+        slideAnimationMode: selectedSlideAnimationMode,
         audioSource: videoAudioSource,
         importedAudioFile: importedVideoAudioFile
       });
@@ -706,6 +743,9 @@ const StudioSidebar = ({
                 {currentSlide?.status === 'pending_regeneration' && <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-amber-800">à régénérer</span>}
                 {currentSlide?.status === 'regenerating' && <span className="ml-2 rounded bg-blue-100 px-2 py-0.5 text-blue-800">régénération...</span>}
                 {currentSlide?.status === 'regeneration_failed' && <span className="ml-2 rounded bg-red-100 px-2 py-0.5 text-red-800">échec régénération</span>}
+                {currentSlide?.motion_status === 'generating' && <span className="ml-2 rounded bg-blue-100 px-2 py-0.5 text-blue-800">animation...</span>}
+                {currentSlide?.motion_status === 'ready' && <span className="ml-2 rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">animée</span>}
+                {currentSlide?.motion_status && ['failed', 'upload_failed'].includes(currentSlide.motion_status) && <span className="ml-2 rounded bg-red-100 px-2 py-0.5 text-red-800">échec animation</span>}
               </p>
               {videoSlides.length > 1 && <div className="flex gap-1">
                 <Button variant="outline" size="sm" className="h-7 px-2" onClick={() => setCurrentSlideIndex(Math.max(0, currentSlideIndex - 1))} disabled={currentSlideIndex <= 0}>
@@ -721,6 +761,17 @@ const StudioSidebar = ({
               alt="Preview image vidéo"
               className={`w-full rounded-md bg-black object-contain ${selectedVideoAspect === 'portrait' ? 'max-h-[420px]' : ''}`}
             />}
+            {currentSlide?.motion_video_url && <div className="space-y-1">
+              <p className="text-xs font-medium text-gray-700">Vidéo courte image→vidéo</p>
+              <video
+                src={currentSlide.motion_video_url}
+                controls
+                loop
+                muted
+                className={`w-full rounded-md bg-black ${selectedVideoAspect === 'portrait' ? 'max-h-[420px]' : ''}`}
+              />
+              <p className="text-[11px] text-gray-500">Cette vidéo courte sera répétée pendant la durée de cette image au remix.</p>
+            </div>}
             {currentSlide && <div className="space-y-2">
               <Label className="text-xs font-medium text-gray-700">Description de l’image</Label>
               <Textarea
@@ -792,6 +843,10 @@ const StudioSidebar = ({
               <Button size="sm" variant="outline" onClick={handleRegenerateCurrentSlide} disabled={isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' || !editedSlideDescription.trim()} className="w-full">
                 {isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image maintenant</>}
               </Button>
+              <Button size="sm" variant="outline" onClick={handleAnimateCurrentSlide} disabled={isAnimatingSlide || currentSlide.motion_status === 'generating' || currentSlide.status !== 'ready' || !currentSlide.image_url} className="w-full">
+                {isAnimatingSlide || currentSlide.motion_status === 'generating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Création image→vidéo...</> : <><Video className="h-4 w-4 mr-2" />Créer une vidéo courte pour cette image</>}
+              </Button>
+              <p className="text-[11px] text-gray-500">Optionnel : si aucune vidéo courte n’est prête, le montage garde l’image fixe. Si elle existe, “Remixer” la boucle pour remplir la durée de la slide.</p>
             </div>}
           </div>}
 
@@ -960,6 +1015,17 @@ const StudioSidebar = ({
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="slide-animation-select" className="text-xs font-medium text-gray-700">Image ou vidéo</Label>
+                  <Select value={selectedSlideAnimationMode} onValueChange={(value) => setSelectedSlideAnimationMode(value as 'still' | 'loop_i2v')} disabled={videoSettingsLocked}>
+                    <SelectTrigger id="slide-animation-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Mode slide" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {slideAnimationOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
               {selectedImageProvider === 'auto' && <p className="text-xs text-gray-500">
@@ -968,6 +1034,10 @@ const StudioSidebar = ({
 
               {selectedImageProvider === 'lens' && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
                 Lens est instable sur cette machine : à utiliser seul, une image à la fois. Évite pendant une génération vidéo.
+              </p>}
+
+              {selectedSlideAnimationMode === 'loop_i2v' && <p className="text-xs text-gray-500">
+                Chaque image sera animée par FAL image-to-video en court clip, puis le clip sera répété pour remplir la durée de sa slide. Si l’animation échoue, la slide reste une image fixe.
               </p>}
             </div>
 
