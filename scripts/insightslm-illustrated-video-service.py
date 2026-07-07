@@ -30,22 +30,41 @@ import random
 import re
 import subprocess
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 HOST = "0.0.0.0"
 PORT = 15005
 REQUEST_TIMEOUT = 300
 MAX_SOURCE_CHARS = 18000
-FAL_API_URL = "https://fal.run/fal-ai/flux/schnell"
+FAL_MODELS = {
+    "flux-schnell": {
+        "label": "FAL.ai FLUX Schnell",
+        "url": "https://fal.run/fal-ai/flux/schnell",
+        "kind": "flux",
+        "default_steps": 4,
+    },
+    "flux-dev": {
+        "label": "FAL.ai FLUX Dev",
+        "url": "https://fal.run/fal-ai/flux/dev",
+        "kind": "flux",
+        "default_steps": 28,
+    },
+    "nano-banana": {
+        "label": "FAL.ai Nano Banana",
+        "url": "https://fal.run/fal-ai/nano-banana",
+        "kind": "nano_banana",
+    },
+}
+DEFAULT_FAL_MODEL = "flux-schnell"
 COMFY_URL = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 COMFY_FLUX2_BLUEPRINT = os.environ.get(
     "COMFY_FLUX2_BLUEPRINT",
@@ -85,6 +104,34 @@ def raise_if_video_cancelled(notebook_id: str) -> None:
 # ---------------------------------------------------------------------------
 # Style presets – used for Pillow fallback & LLM style hints
 # ---------------------------------------------------------------------------
+def strip_known_style_hints(description: str) -> str:
+    """Remove previously stored built-in style hints so a slide can be re-styled cleanly."""
+    result = re.sub(r"\s+", " ", description or "").strip(" ,")
+    for preset in STYLE_PRESETS.values():
+        for fragment in (preset.get("prompt_hint", ""), preset.get("label", "")):
+            frag = str(fragment).strip()
+            if frag:
+                result = re.sub(re.escape(frag), "", result, flags=re.IGNORECASE)
+    result = re.sub(
+        r"^(realistic|photorealistic|manga|comics?|watercolor|minimalist?|noir|franco[- ]belgian|bd franco[- ]belge)\s+style\s*,\s*",
+        "",
+        result,
+        flags=re.IGNORECASE,
+    )
+    result = re.sub(r"^black and white with red accents,\s*dynamic composition,\s*", "", result, flags=re.IGNORECASE)
+    result = re.sub(r"^(visual style|style|image style)\s*:\s*", "", result, flags=re.IGNORECASE)
+    result = re.sub(r"\s*,\s*,+", ",", result)
+    return result.strip(" ,")
+
+
+def styled_slide_description(description: str, style: str, aspect: str) -> str:
+    """Store a human-visible description that reflects the selected style and format."""
+    preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
+    base = strip_known_style_hints(description)
+    format_hint = "portrait 9:16 vertical composition" if aspect == "portrait" else "landscape 16:9 widescreen composition"
+    return f"{preset['prompt_hint']}, {format_hint}, {base}".strip(" ,")
+
+
 STYLE_PRESETS = {
     "realistic": {
         "label": "photorealistic cinematic",
@@ -209,6 +256,77 @@ def normalize_audio_for_video(input_path: Path) -> Path:
     return output_path
 
 
+def download_storage_object(bucket: str, object_path: str, dest: Path) -> None:
+    """Download a private Supabase Storage object using the service role key."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        raise RuntimeError("SUPABASE_URL/SERVICE_ROLE_KEY not set")
+    url = f"{supabase_url}/storage/v1/object/{bucket}/{object_path.lstrip('/')}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {service_key}", "apikey": service_key})
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        dest.write_bytes(resp.read())
+
+
+def remove_storage_objects(bucket: str, object_paths: list[str]) -> None:
+    """Best-effort delete of Supabase Storage objects."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    paths = [p.lstrip("/") for p in object_paths if p]
+    if not supabase_url or not service_key or not paths:
+        return
+    deleted = 0
+    for path in paths:
+        delete_url = f"{supabase_url}/storage/v1/object/{bucket}/{urllib.parse.quote(path, safe='/')}"
+        req = urllib.request.Request(
+            delete_url,
+            headers={"Authorization": f"Bearer {service_key}", "apikey": service_key},
+            method="DELETE",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status in (200, 204):
+                    deleted += 1
+        except urllib.error.HTTPError as e:
+            # Missing objects are fine for reset; log other failures at debug level only.
+            if e.code not in (400, 404):
+                logging.warning("Storage delete failed for %s/%s: HTTP %s", bucket, path, e.code)
+        except Exception as e:
+            logging.warning("Storage delete failed for %s/%s: %s", bucket, path, e)
+    logging.info("Storage delete %s requested=%d deleted=%d", bucket, len(paths), deleted)
+
+
+def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, interval: int, out: Path) -> bytes:
+    """Assemble an MP4 slideshow whose container/video duration matches the audio."""
+    if not images:
+        raise ValueError("No images available for video assembly")
+    audio_len = audio_duration(audio)
+    # The requested interval controls how many slides were generated. Once the
+    # images exist, distribute them across the real audio duration; otherwise a
+    # 2:52 audio with seven 30s slides becomes a 3:20 MP4 with silence/odd replay
+    # behavior in browsers. Duplicate the last file so concat honors its duration.
+    slide_duration = max(0.1, audio_len / max(1, len(images)))
+    concat = out.with_name("slides.txt")
+    with concat.open("w", encoding="utf-8") as f:
+        for img in images:
+            f.write(f"file '{img}'\n")
+            f.write(f"duration {slide_duration:.6f}\n")
+        f.write(f"file '{images[-1]}'\n")
+    vf = ("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
+          if aspect == "landscape" else
+          "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2")
+    run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
+        "-i", str(audio),
+        "-vf", vf, "-t", f"{audio_len:.3f}",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        str(out)
+    ], timeout=900)
+    logging.info("Video assembled: %d bytes duration=%.3fs slides=%d slide_duration=%.3fs", out.stat().st_size, audio_len, len(images), slide_duration)
+    return out.read_bytes()
+
+
 # ---------------------------------------------------------------------------
 # Whisper transcription
 # ---------------------------------------------------------------------------
@@ -325,13 +443,17 @@ def _generate_english_visual_descriptions(
             "You are an art director for a serious illustrated documentary. "
             "Write exactly ONE English image prompt description for the provided narration segment. "
             "The description must be visually grounded in the segment and source context. "
+            "When the segment or source refers to history, a named period, a past event, a political regime, a war, a dynasty, an empire, a social movement, or a historical figure, the description MUST state the precise historical context in visual terms: approximate year or century, country/region/city, period name, relevant institution or social class, and period-accurate clothing, architecture, tools, documents, vehicles, weapons, domestic objects, maps, landscapes, or materials visible in the image. "
+            "Use concrete source-derived details whenever available: named places, dates, uniforms, badges, flags, papers, rooms, machines, ships, books, paintings, furniture, street types, and everyday objects. "
+            "If the source does not provide enough certainty, use cautious wording such as 'late nineteenth-century European archive' rather than inventing a false exact city or date. "
             "Do NOT summarize the argument as text. Do NOT quote or translate the narration. "
             "If the topic is abstract, create a sober editorial/documentary visual metaphor using real people, rooms, objects, maps, laboratories, government offices, classrooms, archives, factories, or landscapes. "
             "Do not invent named cities, institutions, people, dates, technologies, or locations that are not in the title, segment, or source context. "
+            "Absolutely avoid anachronisms: no modern buildings, electric screens, plastic objects, contemporary clothing, or futuristic technology in historical scenes unless the source explicitly requires them. "
             "Prefer grounded indoor documentary scenes over generic aerial cityscapes. "
             "Avoid random sci-fi, holograms, fantasy, cyberpunk, futuristic labs, futuristic cityscapes, magic, logos, charts, and screens full of writing unless explicitly present in the source. "
             "Never include written words, typography, labels, subtitles, signs, posters, UI, diagrams, or text blocks. "
-            "Return only the English visual description, 25-45 words."
+            "Return only the English visual description, 45-75 words, dense with specific visible details."
         )
         prompt = (
             f"Video title: {title}\n"
@@ -344,7 +466,7 @@ def _generate_english_visual_descriptions(
             "system": system_msg,
             "prompt": prompt,
             "stream": False,
-            "options": {"num_predict": 140, "temperature": 0.25},
+            "options": {"num_predict": 220, "temperature": 0.2},
         }).encode()
         try:
             req = urllib.request.Request(f"{ollama_url}/api/generate", data=payload, headers={"Content-Type": "application/json"})
@@ -368,7 +490,7 @@ def _generate_english_visual_descriptions(
         except Exception as e:
             logging.warning("visual description %d/%d failed: %s", i, total, e)
             descriptions.append(
-                f"A sober editorial documentary scene about {title}, showing real people in a relevant institutional setting, concrete objects on a table, thoughtful faces, natural light, and a clear metaphor for the segment's stakes."
+                f"A sober editorial documentary scene about {title}, using the most likely historical or institutional context from the source, with period-appropriate clothing, architecture, tools, documents, maps, furniture, and concrete objects visible, natural light, thoughtful faces, no anachronistic technology."
             )
     return descriptions
 
@@ -460,7 +582,7 @@ def generate_image_prompts(segments: list[dict], style: str, title: str, source_
             # Fallback: safe English visual prompt, never raw narration text.
             for seg in batch:
                 prompts.append(_sanitize_image_prompt(
-                    f"a documentary scene symbolizing the meaning of this segment, with concrete people, setting, objects, and atmosphere connected to {title}",
+                    f"a documentary scene symbolizing this segment in the precise historical or institutional context of {title}, with period-accurate people, clothing, architecture, tools, documents, maps, furniture, and atmosphere, avoiding anachronisms",
                     preset['prompt_hint'],
                     title,
                 ))
@@ -694,26 +816,55 @@ def generate_image_lens(prompt: str, aspect: str, style: str, index: int, steps:
 # Image generation via FAL.ai
 # ---------------------------------------------------------------------------
 
-def generate_image_fal(prompt: str, aspect: str, style: str, index: int) -> bytes | None:
+def normalize_fal_model(value: Any) -> str:
+    model = str(value or DEFAULT_FAL_MODEL).strip().lower().replace("_", "-")
+    aliases = {
+        "schnell": "flux-schnell",
+        "flux": "flux-schnell",
+        "flux-schnell": "flux-schnell",
+        "flux-dev": "flux-dev",
+        "dev": "flux-dev",
+        "nanobanana": "nano-banana",
+        "nano-banana": "nano-banana",
+        "banana": "nano-banana",
+    }
+    return aliases.get(model, DEFAULT_FAL_MODEL)
+
+
+def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: str = DEFAULT_FAL_MODEL, steps: int | None = None) -> tuple[bytes | None, str]:
     """Generate an image via FAL.ai synchronous REST API and return image bytes."""
     fal_key = os.environ.get("FAL_KEY", "")
     if not fal_key:
-        return None
+        return None, "FAL.ai"
+
+    model_key = normalize_fal_model(model)
+    model_cfg = FAL_MODELS[model_key]
+    model_label = str(model_cfg["label"])
 
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
     full_prompt = f"{prompt}, {preset['prompt_hint']}"
-    logging.info("FAL prompt [%d]: %s", index, full_prompt[:300])
+    logging.info("%s prompt [%d]: %s", model_label, index, full_prompt[:300])
 
     if aspect == "landscape":
-        img_size = {"width": 1024, "height": 576}
+        img_size = "landscape_16_9"
     else:
-        img_size = {"width": 576, "height": 1024}
+        img_size = "portrait_16_9"
 
-    payload = json.dumps({
-        "prompt": full_prompt,
-        "image_size": img_size,
-        "num_inference_steps": 4,
-    }).encode()
+    if model_cfg.get("kind") == "nano_banana":
+        payload_dict = {
+            "prompt": full_prompt,
+            "num_images": 1,
+            "output_format": "jpeg",
+        }
+    else:
+        payload_dict = {
+            "prompt": full_prompt,
+            "image_size": img_size,
+            "num_inference_steps": int(steps or model_cfg.get("default_steps") or 4),
+            "num_images": 1,
+            "enable_safety_checker": True,
+        }
+    payload = json.dumps(payload_dict).encode()
 
     headers = {
         "Content-Type": "application/json",
@@ -721,7 +872,7 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int) -> byte
     }
 
     try:
-        req = urllib.request.Request(FAL_API_URL, data=payload, headers=headers)
+        req = urllib.request.Request(str(model_cfg["url"]), data=payload, headers=headers)
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode())
 
@@ -735,15 +886,19 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int) -> byte
 
         if not image_url:
             logging.error("FAL: no image URL in response: %s", list(data.keys()))
-            return None
+            return None, model_label
 
         img_req = urllib.request.Request(image_url)
         with urllib.request.urlopen(img_req, timeout=60) as img_resp:
-            return img_resp.read()
+            return img_resp.read(), model_label
 
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")[:1000]
+        logging.warning("%s image %d failed: HTTP %s %s", model_label, index, e.code, body)
+        return None, model_label
     except Exception as e:
-        logging.warning("FAL.ai image %d failed: %s", index, e)
-        return None
+        logging.warning("%s image %d failed: %s", model_label, index, e)
+        return None, model_label
 
 
 # ---------------------------------------------------------------------------
@@ -895,6 +1050,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
     image_provider = str(payload.get("image_provider") or payload.get("imageProvider") or "local").strip().lower()
     if image_provider not in {"auto", "lens", "local", "fal"}:
         image_provider = "local"
+    image_model = normalize_fal_model(payload.get("image_model") or payload.get("imageModel"))
     title = str(payload.get("title") or "Résumé illustré").strip()[:120]
     source_text = str(payload.get("source_text") or "")
 
@@ -1011,8 +1167,8 @@ def build_video(payload: dict[str, Any]) -> bytes:
                     img_bytes = generate_image_comfy(prompt, aspect, style, i, steps=image_steps)
                     provider = "ComfyUI Flux.2 Klein" if img_bytes else provider
                 elif attempt == "fal" and fal_key:
-                    img_bytes = generate_image_fal(prompt, aspect, style, i)
-                    provider = "FAL.ai" if img_bytes else provider
+                    img_bytes, fal_label = generate_image_fal(prompt, aspect, style, i, model=image_model, steps=image_steps)
+                    provider = fal_label if img_bytes else provider
                 if img_bytes:
                     break
 
@@ -1032,7 +1188,10 @@ def build_video(payload: dict[str, Any]) -> bytes:
                     "description": prompt,
                     "text": aligned[i].get("text", ""),
                     "provider": provider,
+                    "style": style,
+                    "aspect": aspect,
                     "image_provider": image_provider,
+                    "image_model": image_model,
                     "image_steps": image_steps,
                     "status": "ready",
                 })
@@ -1049,7 +1208,10 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 "description": prompt,
                 "text": aligned[i].get("text", ""),
                 "provider": "Pillow",
+                "style": style,
+                "aspect": aspect,
                 "image_provider": image_provider,
+                "image_model": image_model,
                 "image_steps": image_steps,
                 "status": "ready",
             })
@@ -1059,27 +1221,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
         # Step 5: Assemble video with ffmpeg
         update_progress(notebook_id, "Assemblage de la vidéo...")
         logging.info("Step 5: Assembling MP4 with ffmpeg...")
-        concat = work / "slides.txt"
-        with concat.open("w", encoding="utf-8") as f:
-            for img in images:
-                f.write(f"file '{img}'\n")
-                f.write(f"duration {interval}\n")
-            f.write(f"file '{images[-1]}'\n")
-        out = work / "video.mp4"
-        vf = ("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
-              if aspect == "landscape" else
-              "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2")
-        run([
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
-            "-i", str(audio),
-            "-vf", vf, "-shortest",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
-            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-            str(out)
-        ], timeout=900)
-
-        logging.info("Video assembled: %d bytes", out.stat().st_size)
-        return out.read_bytes()
+        return assemble_video_from_images(audio, images, aspect, interval, work / "video.mp4")
 
 
 # ---------------------------------------------------------------------------
@@ -1167,13 +1309,12 @@ def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: 
         return ""
 
 
-def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, aspect: str, interval_seconds: int) -> None:
+def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, aspect: str, interval_seconds: int) -> str:
     """Upload generated video to Supabase Storage and update notebook record."""
     supabase_url = os.environ.get("SUPABASE_URL", "")
     service_key = os.environ.get("SERVICE_ROLE_KEY", "")
     if not supabase_url or not service_key:
-        logging.warning("SUPABASE_URL/SERVICE_ROLE_KEY not set, skipping upload")
-        return
+        raise RuntimeError("SUPABASE_URL/SERVICE_ROLE_KEY not set, cannot upload video")
 
     video_path = f"{notebook_id}/illustrated-video.mp4"
     upload_url = f"{supabase_url}/storage/v1/object/videos/{video_path}"
@@ -1193,12 +1334,10 @@ def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, a
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             if r.status not in (200, 201):
-                logging.error("Supabase upload failed: %d %s", r.status, r.read()[:500])
-                return
+                raise RuntimeError(f"Supabase upload failed: {r.status} {r.read()[:500]!r}")
             logging.info("Supabase upload OK: %d", r.status)
     except Exception as e:
-        logging.error("Supabase upload error: %s", e)
-        return
+        raise RuntimeError(f"Supabase upload error: {e}") from e
 
     # Create signed URL
     sign_url = f"{supabase_url}/storage/v1/object/sign/videos"
@@ -1218,13 +1357,14 @@ def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, a
             sign_data = json.loads(r2.read())
             signed_url = sign_data[0].get("signedURL", "") if isinstance(sign_data, list) else ""
             if not signed_url:
-                logging.error("No signedURL in response: %s", sign_data)
-                return
+                raise RuntimeError(f"No signedURL in response: {sign_data}")
             media_base = os.environ.get("INSIGHTSLM_PUBLIC_SUPABASE_PROXY", "/supabase").rstrip("/")
             public_url = f"{media_base}/storage/v1{signed_url}"
     except Exception as e:
-        logging.error("Supabase sign URL error: %s", e)
-        return
+        raise RuntimeError(f"Supabase sign URL error: {e}") from e
+
+    if not public_url:
+        raise RuntimeError("Signed video public URL is empty")
 
     # Update notebook
     expires_at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 86400))
@@ -1253,7 +1393,9 @@ def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, a
             logging.info("Notebook %s updated: video_overview_generation_status=completed", notebook_id)
             update_progress(notebook_id, "")
     except Exception as e:
-        logging.error("Supabase notebook update error: %s", e)
+        raise RuntimeError(f"Supabase notebook update error: {e}") from e
+
+    return public_url
 
 
 
@@ -1312,6 +1454,29 @@ def update_video_slides(notebook_id: str, slides: list[dict[str, Any]]) -> None:
             pass
     except Exception as e:
         logging.debug("Slide metadata update failed (non-critical): %s", e)
+
+
+def mark_video_generating(notebook_id: str, message: str = "Remix de la vidéo...") -> None:
+    """Mark notebook video generation as in progress without clearing existing slides."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        return
+    patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
+    payload = json.dumps({"video_overview_generation_status": "generating", "video_overview_progress": message}).encode()
+    req = urllib.request.Request(
+        patch_url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal",
+        },
+        method="PATCH",
+    )
+    with urllib.request.urlopen(req, timeout=15):
+        logging.info("Notebook %s marked as generating", notebook_id)
 
 
 def mark_video_failed(notebook_id: str) -> None:
@@ -1406,6 +1571,50 @@ def reset_video_generation(notebook_id: str, slides: list[dict] | None = None) -
         logging.info("Notebook %s video generation reset", notebook_id)
 
 
+def reset_video_assets(notebook_id: str, slides: list[dict] | None = None) -> None:
+    """Destructive reset: delete generated slide/video objects and clear notebook video fields."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        return
+    paths = [f"{notebook_id}/illustrated-video.mp4"]
+    slide_indexes = set()
+    if isinstance(slides, list):
+        for slide in slides:
+            if isinstance(slide, dict):
+                try:
+                    slide_indexes.add(int(slide.get("index", len(slide_indexes))))
+                except Exception:
+                    pass
+    if not slide_indexes:
+        slide_indexes.update(range(0, 80))
+    paths.extend(f"{notebook_id}/slide_{idx:04d}.jpg" for idx in sorted(slide_indexes))
+    remove_storage_objects("videos", paths)
+
+    patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
+    payload = json.dumps({
+        "video_overview_generation_status": None,
+        "video_overview_url": None,
+        "video_url_expires_at": None,
+        "video_overview_progress": None,
+        "video_overview_preview_url": None,
+        "video_overview_slides": [],
+    }).encode()
+    req = urllib.request.Request(
+        patch_url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal",
+        },
+        method="PATCH",
+    )
+    with urllib.request.urlopen(req, timeout=15):
+        logging.info("Notebook %s video assets cleared", notebook_id)
+
+
 def interrupt_comfyui() -> dict[str, str]:
     """Best-effort ComfyUI interrupt/queue clear. Never fail reset if ComfyUI is down."""
     result: dict[str, str] = {}
@@ -1423,6 +1632,49 @@ def interrupt_comfyui() -> dict[str, str]:
         except Exception as e:
             result[endpoint] = str(e)[:200]
     return result
+
+
+def remix_video_from_existing_assets(payload: dict[str, Any]) -> bytes:
+    """Rebuild MP4 from existing generated audio and stored slide JPEGs, without regenerating prompts/images."""
+    notebook_id = str(payload.get("notebook_id") or payload.get("notebookId") or "").strip()
+    if not notebook_id or notebook_id == "unknown":
+        raise ValueError("notebook_id is required")
+    slides = payload.get("slides") if isinstance(payload.get("slides"), list) else []
+    ready_slides = [s for s in slides if isinstance(s, dict) and str(s.get("status") or "ready") == "ready"]
+    if not ready_slides:
+        raise ValueError("No ready slides available to remix")
+    ready_slides.sort(key=lambda s: int(s.get("index", 0)))
+    aspect = str(payload.get("aspect") or "landscape")
+    if aspect not in {"landscape", "portrait"}:
+        aspect = "landscape"
+    interval = clamp_int(payload.get("interval_seconds") or payload.get("intervalSeconds"), 30, 5, 120)
+
+    with tempfile.TemporaryDirectory(prefix="insightslm-remix-") as td:
+        work = Path(td)
+        audio = work / "audio_input"
+        audio_path = str(payload.get("audio_path") or payload.get("audioPath") or "").strip().lstrip("/")
+        if audio_path:
+            download_storage_object("audio", audio_path, audio)
+        else:
+            download_storage_object("audio", f"{notebook_id}/speech", audio)
+        audio = normalize_audio_for_video(audio)
+
+        images: list[Path] = []
+        total = len(ready_slides)
+        for pos, slide in enumerate(ready_slides, start=1):
+            index = int(slide.get("index", pos - 1))
+            img_path = work / f"slide_{index:04d}.jpg"
+            update_progress(notebook_id, f"Téléchargement image {pos}/{total}")
+            download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", img_path)
+            # Normalize any odd storage object into expected JPEG dimensions.
+            pil_img = Image.open(img_path).convert("RGB")
+            target_w, target_h = ((1920, 1080) if aspect == "landscape" else (1080, 1920))
+            pil_img = pil_img.resize((target_w, target_h), Image.LANCZOS)
+            pil_img.save(img_path, "JPEG", quality=92)
+            images.append(img_path)
+
+        update_progress(notebook_id, "Remix audio + images...")
+        return assemble_video_from_images(audio, images, aspect, interval, work / "video.mp4")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1452,6 +1704,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_video_sync()
         elif self.path == "/v1/video/regenerate-slide":
             self._handle_regenerate_slide()
+        elif self.path == "/v1/video/remix":
+            self._handle_video_remix()
         elif self.path == "/v1/video/reset":
             self._handle_video_reset()
         elif self.path == "/v1/video/cancel":
@@ -1499,6 +1753,46 @@ class Handler(BaseHTTPRequestHandler):
                    json.dumps({"status": "generating", "notebook_id": notebook_id}).encode(),
                    "application/json")
 
+    def _handle_video_remix(self) -> None:
+        """Fire-and-forget: rebuild MP4 from existing stored audio + slide images only."""
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            notebook_id = str(payload.get("notebook_id") or payload.get("notebookId") or "").strip()
+            if not notebook_id or notebook_id == "unknown":
+                post_error(self, 400, "notebook_id is required")
+                return
+            style = str(payload.get("style") or "illustration")
+            aspect = str(payload.get("aspect") or "landscape")
+            interval = clamp_int(payload.get("interval_seconds") or payload.get("intervalSeconds"), 30, 5, 120)
+            mark_video_generating(notebook_id, "Remix audio + images...")
+
+            def _bg_remix():
+                clear_video_cancel(notebook_id)
+                try:
+                    logging.info("Background video remix started for %s", notebook_id)
+                    blob = remix_video_from_existing_assets({**payload, "notebook_id": notebook_id, "aspect": aspect, "interval_seconds": interval})
+                    raise_if_video_cancelled(notebook_id)
+                    logging.info("Video remixed for %s: %d bytes", notebook_id, len(blob))
+                    update_progress(notebook_id, "Téléversement de la vidéo remixée...")
+                    upload_video_to_supabase(notebook_id, blob, style, aspect, interval)
+                    clear_video_cancel(notebook_id)
+                except InterruptedError:
+                    logging.info("Background video remix cancelled for %s", notebook_id)
+                    mark_video_cancelled(notebook_id)
+                except Exception:
+                    logging.exception("Background video remix failed for %s", notebook_id)
+                    update_progress(notebook_id, "")
+                    mark_video_failed(notebook_id)
+                finally:
+                    clear_video_cancel(notebook_id)
+
+            threading.Thread(target=_bg_remix, daemon=True).start()
+            send_bytes(self, 202, json.dumps({"ok": True, "status": "generating", "notebook_id": notebook_id}).encode(), "application/json")
+        except Exception as e:
+            logging.exception("video remix failed")
+            post_error(self, 500, str(e))
+
     def _handle_video_cancel(self) -> None:
         """Cancel an in-flight generation and prevent the background thread from finalizing."""
         try:
@@ -1531,12 +1825,18 @@ class Handler(BaseHTTPRequestHandler):
                 post_error(self, 400, "notebook_id is required")
                 return
             slides = payload.get("slides") if isinstance(payload.get("slides"), list) else None
+            destructive = bool(payload.get("destructive") or payload.get("clear_assets") or payload.get("clearAssets"))
             comfy = interrupt_comfyui()
-            reset_video_generation(notebook_id, slides)
+            if destructive:
+                reset_video_assets(notebook_id, slides)
+                status = "cleared"
+            else:
+                reset_video_generation(notebook_id, slides)
+                status = "failed"
             send_bytes(
                 self,
                 200,
-                json.dumps({"ok": True, "notebook_id": notebook_id, "status": "failed", "comfy": comfy}).encode(),
+                json.dumps({"ok": True, "notebook_id": notebook_id, "status": status, "comfy": comfy}).encode(),
                 "application/json",
             )
         except Exception as e:
@@ -1544,7 +1844,7 @@ class Handler(BaseHTTPRequestHandler):
             post_error(self, 500, str(e))
 
     def _handle_regenerate_slide(self) -> None:
-        """Queue one slide regeneration; if ComfyUI is busy, the UI sees it as pending."""
+        """Regenerate one slide immediately in a background thread and update the preview URL."""
         try:
             length = int(self.headers.get("content-length", "0"))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1557,29 +1857,21 @@ class Handler(BaseHTTPRequestHandler):
             image_provider = str(payload.get("image_provider") or payload.get("imageProvider") or "local").strip().lower()
             if image_provider not in {"auto", "lens", "local", "fal"}:
                 image_provider = "local"
+            image_model = normalize_fal_model(payload.get("image_model") or payload.get("imageModel"))
             slides = payload.get("slides") if isinstance(payload.get("slides"), list) else []
             if not description:
                 post_error(self, 400, "description is required")
                 return
+            visual_description = strip_known_style_hints(description)
+            stored_description = styled_slide_description(visual_description, style, aspect)
             while len(slides) <= index:
                 slides.append({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": ""})
-            slides[index] = {**slides[index], "index": index, "description": description, "status": "pending_regeneration", "image_provider": image_provider, "image_steps": image_steps}
+            slides[index] = {**slides[index], "index": index, "description": stored_description, "status": "regenerating", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
             update_video_slides(notebook_id, slides)
 
             def _bg_regen():
                 provider = "Pillow"
                 try:
-                    # Wait for the current video generation / ComfyUI queue to drain instead of failing immediately.
-                    for _ in range(180):
-                        try:
-                            q = _comfy_request("/queue", timeout=5)
-                            if not q.get("queue_running") and not q.get("queue_pending"):
-                                break
-                        except Exception:
-                            pass
-                        time.sleep(2)
-                    slides[index] = {**slides[index], "status": "regenerating"}
-                    update_video_slides(notebook_id, slides)
                     with tempfile.TemporaryDirectory(prefix="insightslm-slide-") as td:
                         work = Path(td)
                         img_path = work / f"slide_{index:04d}.jpg"
@@ -1587,14 +1879,14 @@ class Handler(BaseHTTPRequestHandler):
                         provider_attempts = (["local", "fal"] if image_provider == "auto" else [image_provider])
                         for attempt in provider_attempts:
                             if attempt == "lens":
-                                img_bytes = generate_image_lens(description, aspect, style, index, steps=image_steps)
+                                img_bytes = generate_image_lens(visual_description, aspect, style, index, steps=image_steps)
                                 provider = "ComfyUI Lens" if img_bytes else provider
                             elif attempt == "local":
-                                img_bytes = generate_image_comfy(description, aspect, style, index, steps=image_steps)
+                                img_bytes = generate_image_comfy(visual_description, aspect, style, index, steps=image_steps)
                                 provider = "ComfyUI Flux.2 Klein" if img_bytes else provider
                             elif attempt == "fal":
-                                img_bytes = generate_image_fal(description, aspect, style, index)
-                                provider = "FAL.ai" if img_bytes else provider
+                                img_bytes, fal_label = generate_image_fal(visual_description, aspect, style, index, model=image_model, steps=image_steps)
+                                provider = fal_label if img_bytes else provider
                             if img_bytes:
                                 break
                         if img_bytes:
@@ -1603,19 +1895,19 @@ class Handler(BaseHTTPRequestHandler):
                             pil_img = pil_img.resize((target_w, target_h), Image.LANCZOS)
                             pil_img.save(img_path, "JPEG", quality=92)
                         else:
-                            draw_panel(img_path, description, style, aspect, index, max(len(slides), index + 1))
-                        image_url = upload_preview_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), description, "")
-                    slides[index] = {**slides[index], "image_url": image_url, "description": description, "provider": provider, "image_provider": image_provider, "image_steps": image_steps, "status": "ready"}
+                            draw_panel(img_path, visual_description, style, aspect, index, max(len(slides), index + 1))
+                        image_url = upload_preview_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), stored_description, "")
+                    slides[index] = {**slides[index], "image_url": image_url, "description": stored_description, "provider": provider, "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps, "status": "ready"}
                     update_video_slides(notebook_id, slides)
                 except Exception:
-                    logging.exception("queued slide regeneration failed")
+                    logging.exception("immediate slide regeneration failed")
                     slides[index] = {**slides[index], "status": "regeneration_failed"}
                     update_video_slides(notebook_id, slides)
 
             threading.Thread(target=_bg_regen, daemon=True).start()
-            send_bytes(self, 202, json.dumps({"ok": True, "status": "pending_regeneration", "index": index}).encode(), "application/json")
+            send_bytes(self, 202, json.dumps({"ok": True, "status": "regenerating", "index": index, "image_model": image_model}).encode(), "application/json")
         except Exception as e:
-            logging.exception("slide regeneration queue failed")
+            logging.exception("slide regeneration failed")
             post_error(self, 500, str(e))
 
 

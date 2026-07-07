@@ -43,7 +43,7 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, voice, durationMinutes, speakerMode, speaker1Voice, speaker2Voice } = await req.json()
+    const { notebookId, voice, durationMinutes, speakerMode, speaker1Voice, speaker2Voice, textModel } = await req.json()
     const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
     const selectedSpeakerMode = speakerMode === 'two' ? 'two' : 'one'
     const pickVoice = (candidate: unknown, fallback: string) =>
@@ -53,6 +53,16 @@ serve(async (req) => {
     const allowedDurations = new Set([2, 5, 12])
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
+    const allowedTextModels = new Set([
+      'qwythos:9b-q4',
+      'qwen3.6-uncensored-tools:latest',
+      'qwen3:8b-q4_K_M',
+      'gemma4-uncensored:latest',
+      'brianmatzelle/qwen3-coder-heretic:30b',
+    ])
+    const selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
+      ? textModel
+      : 'qwythos:9b-q4'
     
     if (!notebookId) {
       return new Response(
@@ -112,7 +122,7 @@ serve(async (req) => {
       )
     }
 
-    console.log('Starting audio overview generation for notebook:', notebookId, 'with mode:', selectedSpeakerMode, 'voices:', selectedVoice1, selectedVoice2, 'and duration:', selectedDurationMinutes)
+    console.log('Starting audio overview generation for notebook:', notebookId, 'with mode:', selectedSpeakerMode, 'voices:', selectedVoice1, selectedVoice2, 'text model:', selectedTextModel, 'and duration:', selectedDurationMinutes)
 
     // Start the background task without awaiting
     EdgeRuntime.waitUntil(
@@ -133,6 +143,7 @@ serve(async (req) => {
               speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
               speaker_1_label: selectedSpeakerMode === 'two' ? 'Locuteur 1' : 'Narrateur',
               speaker_2_label: 'Locuteur 2',
+              text_model: selectedTextModel,
               duration_minutes: selectedDurationMinutes,
               callback_url: `${supabaseUrl}/functions/v1/audio-generation-callback`
             })

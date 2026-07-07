@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video, ChevronLeft, ChevronRight, XCircle, Volume2 } from 'lucide-react';
+import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video, ChevronLeft, ChevronRight, XCircle, Volume2, Download, Trash2 } from 'lucide-react';
 import { useNotes, Note } from '@/hooks/useNotes';
 import { useAudioOverview } from '@/hooks/useAudioOverview';
 import { useVideoOverview } from '@/hooks/useVideoOverview';
@@ -33,17 +33,20 @@ const StudioSidebar = ({
   const [speakerMode, setSpeakerMode] = useState<'one' | 'two'>('one');
   const [selectedVoice1, setSelectedVoice1] = useState('vivian');
   const [selectedVoice2, setSelectedVoice2] = useState('serena');
+  const [selectedTextModel, setSelectedTextModel] = useState('qwythos:9b-q4');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [selectedVideoAspect, setSelectedVideoAspect] = useState<'landscape' | 'portrait'>('landscape');
   const [selectedVideoInterval, setSelectedVideoInterval] = useState('30');
   const [selectedImageSteps, setSelectedImageSteps] = useState('32');
   const [selectedImageProvider, setSelectedImageProvider] = useState<'auto' | 'lens' | 'local' | 'fal'>('fal');
+  const [selectedFalModel, setSelectedFalModel] = useState<'flux-schnell' | 'flux-dev' | 'nano-banana'>('flux-schnell');
   const [videoAudioSource, setVideoAudioSource] = useState<'generated' | 'upload'>('generated');
   const [importedVideoAudioFile, setImportedVideoAudioFile] = useState<File | null>(null);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [editedSlideDescription, setEditedSlideDescription] = useState('');
   const [isRegeneratingSlide, setIsRegeneratingSlide] = useState(false);
+  const [isRemixingVideo, setIsRemixingVideo] = useState(false);
   const [isResettingVideo, setIsResettingVideo] = useState(false);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const {
@@ -90,6 +93,9 @@ const StudioSidebar = ({
   const videoSlides = Array.isArray((notebook as any)?.video_overview_slides) ? (notebook as any).video_overview_slides : [];
   const currentSlide = videoSlides[currentSlideIndex] || null;
   const previewUrl = currentSlide?.image_url || (notebook as any)?.video_overview_preview_url;
+  const canRemixVideo = videoSlides.length > 0 && videoSlides.every((slide: any) => slide?.status === 'ready' && slide?.image_url);
+  const hasVideoAssets = Boolean(hasValidVideo || previewUrl || videoSlides.length > 0);
+  const videoSettingsLocked = Boolean(hasVideoAssets || isGeneratingVideo || currentVideoStatus === 'generating');
   
   // Check if at least one source has been successfully processed
   const hasProcessedSource = sources?.some(source => source.processing_status === 'completed') || false;
@@ -125,6 +131,25 @@ const StudioSidebar = ({
   }, [currentSlide?.description, currentSlideIndex]);
 
   useEffect(() => {
+    if (!currentSlide) return;
+    if (currentSlide.style) {
+      setSelectedVideoStyle(currentSlide.style);
+    }
+    if (currentSlide.aspect && ['landscape', 'portrait'].includes(currentSlide.aspect)) {
+      setSelectedVideoAspect(currentSlide.aspect);
+    }
+    if (currentSlide.image_provider && ['auto', 'lens', 'local', 'fal'].includes(currentSlide.image_provider)) {
+      setSelectedImageProvider(currentSlide.image_provider);
+    }
+    if (currentSlide.image_model && ['flux-schnell', 'flux-dev', 'nano-banana'].includes(currentSlide.image_model)) {
+      setSelectedFalModel(currentSlide.image_model);
+    }
+    if (currentSlide.image_steps) {
+      setSelectedImageSteps(String(currentSlide.image_steps));
+    }
+  }, [currentSlideIndex, currentSlide?.style, currentSlide?.aspect, currentSlide?.image_provider, currentSlide?.image_model, currentSlide?.image_steps]);
+
+  useEffect(() => {
     const hasPendingSlide = videoSlides.some((slide: any) => slide?.status === 'pending_regeneration' || slide?.status === 'regenerating');
     if (!hasPendingSlide) return;
     const interval = setInterval(() => {
@@ -148,6 +173,7 @@ const StudioSidebar = ({
           aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
           image_steps: Number(selectedImageSteps),
           image_provider: selectedImageProvider,
+          image_model: selectedFalModel,
           slides: videoSlides,
         }),
       });
@@ -161,15 +187,16 @@ const StudioSidebar = ({
     }
   };
 
-  const handleResetVideoGeneration = async () => {
+  const handleResetVideoGeneration = async (destructive: boolean) => {
     if (!notebookId) return;
     const isCancelling = currentVideoStatus === 'generating' || isGeneratingVideo;
+    if (destructive && !window.confirm('Effacer toutes les images générées et la vidéo de ce carnet ?')) return;
     setIsResettingVideo(true);
     try {
-      const res = await fetch(`/video-api/v1/video/${isCancelling ? 'cancel' : 'reset'}`, {
+      const res = await fetch(`/video-api/v1/video/${isCancelling && !destructive ? 'cancel' : 'reset'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notebook_id: notebookId, slides: videoSlides }),
+        body: JSON.stringify({ notebook_id: notebookId, slides: videoSlides, destructive }),
       });
       if (!res.ok) throw new Error(await res.text());
       resetVideoState();
@@ -179,6 +206,52 @@ const StudioSidebar = ({
       alert(isCancelling ? 'Impossible d’annuler la génération vidéo.' : 'Impossible de réinitialiser la génération vidéo.');
     } finally {
       setIsResettingVideo(false);
+    }
+  };
+
+  const handleDownloadVideo = async () => {
+    if (!notebook?.video_overview_url) return;
+    try {
+      const response = await fetch(notebook.video_overview_url);
+      if (!response.ok) throw new Error(await response.text());
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const safeTitle = (notebook.title || 'insightslm-video').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'insightslm-video';
+      link.href = url;
+      link.download = `${safeTitle}.mp4`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Video download failed', error);
+      alert('Impossible de sauvegarder la vidéo.');
+    }
+  };
+
+  const handleRemixVideo = async () => {
+    if (!notebookId || !canRemixVideo) return;
+    setIsRemixingVideo(true);
+    try {
+      const res = await fetch('/video-api/v1/video/remix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notebook_id: notebookId,
+          style: selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
+          interval_seconds: Number(selectedVideoInterval || notebook?.video_overview_interval_seconds || 30),
+          slides: videoSlides,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    } catch (error) {
+      console.error('Video remix failed', error);
+      alert('Impossible de remixer la vidéo.');
+    } finally {
+      setIsRemixingVideo(false);
     }
   };
 
@@ -247,6 +320,14 @@ const StudioSidebar = ({
     { value: '12', label: '12 min' },
   ];
 
+  const textModelOptions = [
+    { value: 'qwythos:9b-q4', label: 'Qwythos 9B — défaut' },
+    { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
+    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — rapide' },
+    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — alternatif' },
+    { value: 'brianmatzelle/qwen3-coder-heretic:30b', label: 'Qwen3 Coder 30B — lourd' },
+  ];
+
   const videoStyleOptions = [
     { value: 'illustration', label: 'Illustration éditoriale' },
     { value: 'realistic', label: 'Réaliste' },
@@ -282,6 +363,12 @@ const StudioSidebar = ({
     { value: 'lens', label: 'Local Lens — expérimental' },
   ];
 
+  const falModelOptions = [
+    { value: 'flux-schnell', label: 'FLUX Schnell' },
+    { value: 'flux-dev', label: 'FLUX Dev' },
+    { value: 'nano-banana', label: 'Nano Banana' },
+  ];
+
   useEffect(() => {
     if (speakerMode === 'two' && selectedVoice2 === selectedVoice1) {
       const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
@@ -296,6 +383,7 @@ const StudioSidebar = ({
         speakerMode,
         speaker1Voice: selectedVoice1,
         speaker2Voice: selectedVoice2,
+        textModel: selectedTextModel,
         durationMinutes: Number(selectedDuration)
       });
       setAudioError(false);
@@ -344,6 +432,7 @@ const StudioSidebar = ({
         intervalSeconds: Number(selectedVideoInterval),
         imageSteps: Number(selectedImageSteps),
         imageProvider: selectedImageProvider,
+        imageModel: selectedFalModel,
         audioSource: videoAudioSource,
         importedAudioFile: importedVideoAudioFile
       });
@@ -578,6 +667,19 @@ const StudioSidebar = ({
                     </SelectContent>
                   </Select>
                 </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="audio-text-model-select" className="text-xs font-medium text-gray-700">Modèle texte</Label>
+                  <Select value={selectedTextModel} onValueChange={setSelectedTextModel} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                    <SelectTrigger id="audio-text-model-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Modèle pour écrire le podcast" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {textModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-gray-500">Ce modèle écrit le script; les voix TTS restent séparées.</p>
+                </div>
               </div>
 
               <div className="flex space-x-2">
@@ -628,8 +730,67 @@ const StudioSidebar = ({
                 placeholder="Décris l’image à générer..."
               />
               {currentSlide.text && <p className="text-[11px] text-gray-500 line-clamp-3">Audio : {currentSlide.text}</p>}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="regen-style-select" className="text-xs font-medium text-gray-700">Style image</Label>
+                  <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                    <SelectTrigger id="regen-style-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Style" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="regen-aspect-select" className="text-xs font-medium text-gray-700">Format image</Label>
+                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                    <SelectTrigger id="regen-aspect-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Format" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {videoAspectOptions.map(aspect => <SelectItem key={aspect.value} value={aspect.value}>{aspect.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="regen-provider-select" className="text-xs font-medium text-gray-700">Moteur</Label>
+                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                    <SelectTrigger id="regen-provider-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Moteur" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {imageProviderOptions.map(provider => <SelectItem key={provider.value} value={provider.value}>{provider.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="regen-fal-model-select" className="text-xs font-medium text-gray-700">Modèle FAL</Label>
+                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating' || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
+                    <SelectTrigger id="regen-fal-model-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Modèle FAL" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {falModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="regen-image-steps-select" className="text-xs font-medium text-gray-700">Qualité</Label>
+                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                    <SelectTrigger id="regen-image-steps-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Steps" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {imageStepOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
               <Button size="sm" variant="outline" onClick={handleRegenerateCurrentSlide} disabled={isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' || !editedSlideDescription.trim()} className="w-full">
-                {isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération en file...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image</>}
+                {isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image maintenant</>}
               </Button>
             </div>}
           </div>}
@@ -643,6 +804,15 @@ const StudioSidebar = ({
             <p className="text-xs text-gray-600">
               Style : {videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
             </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button size="sm" variant="outline" onClick={handleRemixVideo} disabled={!canRemixVideo || isRemixingVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full">
+                {isRemixingVideo || currentVideoStatus === 'generating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Remix...</> : <><RefreshCw className="h-4 w-4 mr-2" />Remixer</>}
+              </Button>
+              <Button size="sm" variant="outline" onClick={handleDownloadVideo} className="w-full">
+                <Download className="h-4 w-4 mr-2" />Sauvegarder la vidéo
+              </Button>
+            </div>
+            {!canRemixVideo && videoSlides.length > 0 && <p className="text-xs text-gray-500">Toutes les images doivent être prêtes avant de remixer la vidéo.</p>}
           </div>}
 
           <Card className="p-3 border border-gray-200">
@@ -667,17 +837,30 @@ const StudioSidebar = ({
             {(currentVideoStatus === 'generating' || currentVideoStatus === 'failed' || videoSlides.some((slide: any) => slide?.status === 'pending_regeneration' || slide?.status === 'regenerating')) && <Button
               size="sm"
               variant="outline"
-              onClick={handleResetVideoGeneration}
+              onClick={() => handleResetVideoGeneration(false)}
               disabled={isResettingVideo}
               className={`w-full mb-3 ${currentVideoStatus === 'generating' ? 'border-red-300 text-red-800 hover:bg-red-50' : 'border-amber-300 text-amber-800 hover:bg-amber-50'}`}
             >
               {isResettingVideo ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />{currentVideoStatus === 'generating' ? 'Annulation...' : 'Réinitialisation...'}</> : currentVideoStatus === 'generating' ? <><XCircle className="h-4 w-4 mr-2" />Annuler la génération</> : <><RefreshCw className="h-4 w-4 mr-2" />Reset génération vidéo bloquée</>}
             </Button>}
 
+            {hasVideoAssets && currentVideoStatus !== 'generating' && <Button
+              size="sm"
+              variant="outline"
+              onClick={() => handleResetVideoGeneration(true)}
+              disabled={isResettingVideo}
+              className="w-full mb-3 border-red-300 text-red-800 hover:bg-red-50"
+            >
+              {isResettingVideo ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Suppression...</> : <><Trash2 className="h-4 w-4 mr-2" />Remettre à zéro images + vidéo</>}
+            </Button>}
+
             <div className="mb-3 space-y-3">
+              {videoSettingsLocked && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
+                Paramètres vidéo verrouillés après démarrage : utilise les contrôles de l’image courante pour retoucher, “Remixer” pour remonter le MP4, ou “Remettre à zéro” pour repartir de zéro.
+              </p>}
               <div className="space-y-1.5">
                 <Label htmlFor="video-audio-source-select" className="text-xs font-medium text-gray-700">Audio de la vidéo</Label>
-                <Select value={videoAudioSource} onValueChange={(value) => setVideoAudioSource(value as 'generated' | 'upload')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                <Select value={videoAudioSource} onValueChange={(value) => setVideoAudioSource(value as 'generated' | 'upload')} disabled={videoSettingsLocked}>
                   <SelectTrigger id="video-audio-source-select" className="h-9 bg-white">
                     <SelectValue placeholder="Source audio" />
                   </SelectTrigger>
@@ -695,7 +878,7 @@ const StudioSidebar = ({
                   type="file"
                   accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/m4a,audio/x-m4a,audio/aac,audio/x-aac,.mp3,.wav,.m4a,.mp4,.aac"
                   onChange={handleImportedVideoAudioChange}
-                  disabled={isGeneratingVideo || currentVideoStatus === 'generating'}
+                  disabled={videoSettingsLocked}
                   className="block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white hover:file:bg-slate-800"
                 />
                 {importedVideoAudioFile && <p className="text-xs text-gray-500">Sélectionné : {importedVideoAudioFile.name}</p>}
@@ -703,7 +886,7 @@ const StudioSidebar = ({
 
               <div className="space-y-1.5">
                 <Label htmlFor="video-style-select" className="text-xs font-medium text-gray-700">Style</Label>
-                <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={videoSettingsLocked}>
                   <SelectTrigger id="video-style-select" className="h-9 bg-white">
                     <SelectValue placeholder="Style d’illustration" />
                   </SelectTrigger>
@@ -716,7 +899,7 @@ const StudioSidebar = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="video-aspect-select" className="text-xs font-medium text-gray-700">Format</Label>
-                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={videoSettingsLocked}>
                     <SelectTrigger id="video-aspect-select" className="h-9 bg-white">
                       <SelectValue placeholder="Format" />
                     </SelectTrigger>
@@ -728,7 +911,7 @@ const StudioSidebar = ({
 
                 <div className="space-y-1.5">
                   <Label htmlFor="video-interval-select" className="text-xs font-medium text-gray-700">Cadence</Label>
-                  <Select value={selectedVideoInterval} onValueChange={setSelectedVideoInterval} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <Select value={selectedVideoInterval} onValueChange={setSelectedVideoInterval} disabled={videoSettingsLocked}>
                     <SelectTrigger id="video-interval-select" className="h-9 bg-white">
                       <SelectValue placeholder="Cadence" />
                     </SelectTrigger>
@@ -742,7 +925,7 @@ const StudioSidebar = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="image-provider-select" className="text-xs font-medium text-gray-700">Modèle image</Label>
-                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={videoSettingsLocked}>
                     <SelectTrigger id="image-provider-select" className="h-9 bg-white">
                       <SelectValue placeholder="Modèle" />
                     </SelectTrigger>
@@ -753,8 +936,22 @@ const StudioSidebar = ({
                 </div>
 
                 <div className="space-y-1.5">
+                  <Label htmlFor="fal-model-select" className="text-xs font-medium text-gray-700">Modèle FAL</Label>
+                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={videoSettingsLocked || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
+                    <SelectTrigger id="fal-model-select" className="h-9 bg-white">
+                      <SelectValue placeholder="Modèle FAL" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {falModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
                   <Label htmlFor="image-steps-select" className="text-xs font-medium text-gray-700">Qualité image</Label>
-                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={isGeneratingVideo || currentVideoStatus === 'generating'}>
+                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={videoSettingsLocked}>
                     <SelectTrigger id="image-steps-select" className="h-9 bg-white">
                       <SelectValue placeholder="Steps" />
                     </SelectTrigger>
@@ -765,12 +962,16 @@ const StudioSidebar = ({
                 </div>
               </div>
 
+              {selectedImageProvider === 'auto' && <p className="text-xs text-gray-500">
+                Auto essaie d’abord Flux2 local, puis le modèle FAL sélectionné si le local échoue.
+              </p>}
+
               {selectedImageProvider === 'lens' && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
                 Lens est instable sur cette machine : à utiliser seul, une image à la fois. Évite pendant une génération vidéo.
               </p>}
             </div>
 
-            <Button size="sm" onClick={handleGénérerVideo} disabled={!canGenerateVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full text-white bg-slate-900 hover:bg-slate-800">
+            <Button size="sm" onClick={handleGénérerVideo} disabled={!canGenerateVideo || isGeneratingVideo || currentVideoStatus === 'generating' || hasVideoAssets} className="w-full text-white bg-slate-900 hover:bg-slate-800">
               {isGeneratingVideo || currentVideoStatus === 'generating' ? <>
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                 {currentVideoProgress || 'Génération...'}

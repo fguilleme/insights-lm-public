@@ -21,6 +21,7 @@ const allowedAspects = new Set(['landscape', 'portrait'])
 const allowedIntervals = new Set([10, 20, 30])
 const allowedImageSteps = new Set([20, 32, 40])
 const allowedImageProviders = new Set(['auto', 'lens', 'local', 'fal'])
+const allowedFalImageModels = new Set(['flux-schnell', 'flux-dev', 'nano-banana'])
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -61,6 +62,7 @@ serve(async (req) => {
     const parsedImageSteps = Number(body.imageSteps)
     const imageSteps = allowedImageSteps.has(parsedImageSteps) ? parsedImageSteps : 32
     const imageProvider = allowedImageProviders.has(body.imageProvider) ? body.imageProvider : 'local'
+    const imageModel = allowedFalImageModels.has(body.imageModel) ? body.imageModel : 'flux-schnell'
     const audioSource = body.audioSource === 'upload' ? 'upload' : 'generated'
     const importedAudioPath = typeof body.audioPath === 'string' ? body.audioPath : ''
 
@@ -138,6 +140,7 @@ serve(async (req) => {
           intervalSeconds,
           imageSteps,
           imageProvider,
+          imageModel,
           audioSource,
           importedAudioPath,
           sourceChars: sourceText.length,
@@ -159,6 +162,7 @@ serve(async (req) => {
             interval_seconds: intervalSeconds,
             image_steps: imageSteps,
             image_provider: imageProvider,
+            image_model: imageModel,
             audio_source: audioSource,
             audio_path: audioSource === 'upload' ? importedAudioPath : '',
           }),

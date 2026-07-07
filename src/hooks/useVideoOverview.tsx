@@ -10,6 +10,7 @@ export interface GenerateVideoOverviewOptions {
   intervalSeconds?: number;
   imageSteps?: number;
   imageProvider?: 'auto' | 'lens' | 'local' | 'fal';
+  imageModel?: 'flux-schnell' | 'flux-dev' | 'nano-banana';
   audioSource?: 'generated' | 'upload';
   importedAudioFile?: File | null;
 }
@@ -93,7 +94,7 @@ export const useVideoOverview = (notebookId?: string) => {
   }, [notebookId, queryClient, toast]);
 
   const generateVideoOverview = useMutation({
-    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
+    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, imageModel, audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
       setIsGeneratingVideo(true);
       setVideoGenerationStatus('generating');
 
@@ -126,6 +127,7 @@ export const useVideoOverview = (notebookId?: string) => {
           intervalSeconds,
           imageSteps,
           imageProvider,
+          imageModel,
           audioSource,
           audioPath,
         },
