@@ -30,16 +30,16 @@ import random
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import threading
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HOST = "0.0.0.0"
 PORT = 15005
@@ -1111,7 +1111,8 @@ def sign_storage_url(bucket: str, object_path: str, expires_in: int = 86400) -> 
     with urllib.request.urlopen(req, timeout=30) as resp:
         sign_data = json.loads(resp.read())
     signed_url = sign_data[0].get("signedURL", "") if isinstance(sign_data, list) else ""
-    return f"{supabase_url}/storage/v1{signed_url}" if signed_url else ""
+    media_base = os.environ.get("INSIGHTSLM_PUBLIC_SUPABASE_PROXY", "/supabase").rstrip("/")
+    return f"{media_base}/storage/v1{signed_url}" if signed_url else ""
 
 
 def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: int, slide_count: int, prompt: str = "", text: str = "") -> str:
@@ -1219,7 +1220,8 @@ def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, a
             if not signed_url:
                 logging.error("No signedURL in response: %s", sign_data)
                 return
-            public_url = f"{supabase_url}/storage/v1{signed_url}"
+            media_base = os.environ.get("INSIGHTSLM_PUBLIC_SUPABASE_PROXY", "/supabase").rstrip("/")
+            public_url = f"{media_base}/storage/v1{signed_url}"
     except Exception as e:
         logging.error("Supabase sign URL error: %s", e)
         return
