@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video, ChevronLeft, ChevronRight, XCircle } from 'lucide-react';
+import { MoreVertical, Plus, Edit, Bot, User, Loader2, AlertCircle, CheckCircle2, RefreshCw, Video, ChevronLeft, ChevronRight, XCircle, Volume2 } from 'lucide-react';
 import { useNotes, Note } from '@/hooks/useNotes';
 import { useAudioOverview } from '@/hooks/useAudioOverview';
 import { useVideoOverview } from '@/hooks/useVideoOverview';
@@ -45,6 +45,7 @@ const StudioSidebar = ({
   const [editedSlideDescription, setEditedSlideDescription] = useState('');
   const [isRegeneratingSlide, setIsRegeneratingSlide] = useState(false);
   const [isResettingVideo, setIsResettingVideo] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const {
     notes,
     isLoading,
@@ -301,6 +302,39 @@ const StudioSidebar = ({
     }
   };
 
+  const handlePreviewVoice = async (voice: string) => {
+    setPreviewingVoice(voice);
+    try {
+      const res = await fetch('/tts-api/v1/audio/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'qwen-tts',
+          input: 'Bonjour, voici un aperçu de cette voix.',
+          voice,
+          response_format: 'wav',
+          max_new_tokens: 256,
+          temperature: 0.15,
+          top_p: 0.8,
+          seed: 42,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      audio.onerror = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (error) {
+      console.error('Voice preview failed', error);
+      alert('Impossible de prévisualiser cette voix.');
+    } finally {
+      setPreviewingVoice(null);
+    }
+  };
+
   const handleGénérerVideo = () => {
     if (notebookId) {
       generateVideoOverview({
@@ -500,26 +534,36 @@ const StudioSidebar = ({
                 <div className={`grid gap-3 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   <div className="space-y-1.5">
                     <Label htmlFor="audio-voice-1-select" className="text-xs font-medium text-gray-700">{speakerMode === 'two' ? 'Voix du locuteur 1' : 'Voix'}</Label>
-                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                      <SelectTrigger id="audio-voice-1-select" className="h-9 bg-white">
-                        <SelectValue placeholder="Choisir une voix" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <div className="flex gap-2">
+                      <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                        <SelectTrigger id="audio-voice-1-select" className="h-9 bg-white">
+                          <SelectValue placeholder="Choisir une voix" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <Button type="button" size="sm" variant="outline" className="h-9 px-2" onClick={() => handlePreviewVoice(selectedVoice1)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
+                        {previewingVoice === selectedVoice1 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
+                      </Button>
+                    </div>
                   </div>
 
                   {speakerMode === 'two' && <div className="space-y-1.5">
                     <Label htmlFor="audio-voice-2-select" className="text-xs font-medium text-gray-700">Voix du locuteur 2</Label>
-                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                      <SelectTrigger id="audio-voice-2-select" className="h-9 bg-white">
-                        <SelectValue placeholder="Choisir une deuxième voix" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <div className="flex gap-2">
+                      <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                        <SelectTrigger id="audio-voice-2-select" className="h-9 bg-white">
+                          <SelectValue placeholder="Choisir une deuxième voix" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <Button type="button" size="sm" variant="outline" className="h-9 px-2" onClick={() => handlePreviewVoice(selectedVoice2)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
+                        {previewingVoice === selectedVoice2 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
+                      </Button>
+                    </div>
                   </div>}
                 </div>
 
