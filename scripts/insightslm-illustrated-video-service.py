@@ -110,84 +110,271 @@ def raise_if_video_cancelled(notebook_id: str) -> None:
 # ---------------------------------------------------------------------------
 # Style presets – used for Pillow fallback & LLM style hints
 # ---------------------------------------------------------------------------
+def _strip_before_marker(text: str, markers: tuple[str, ...]) -> str:
+    lower = text.lower()
+    positions = [lower.rfind(marker.lower()) for marker in markers]
+    positions = [pos for pos in positions if pos >= 0]
+    if not positions:
+        return text
+    pos = max(positions)
+    marker = next(m for m in markers if lower.startswith(m.lower(), pos))
+    return text[pos + len(marker):]
+
+
 def strip_known_style_hints(description: str) -> str:
-    """Remove previously stored built-in style hints so a slide can be re-styled cleanly."""
+    """Extract scene content from a stored/generated prompt before applying a new style.
+
+    Stored slide descriptions may already be full image prompts. Reusing them
+    verbatim causes style accumulation such as comics + illustration + repeated
+    portrait hints. Keep only the scene clause and remove known style/boilerplate.
+    """
     result = re.sub(r"\s+", " ", description or "").strip(" ,")
+    result = _strip_before_marker(result, ("visual scene in English:", "scene:"))
+    # Cut trailing generic prompt boilerplate after the actual scene.
+    result = re.split(
+        r",\s*(?:single clear scene|strong composition|expressive lighting|show concrete people|keep each slide|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b",
+        result,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    result = re.sub(r"\b(?:portrait\s+9:16\s+vertical\s+composition|landscape\s+16:9\s+widescreen\s+composition)\b,?\s*", "", result, flags=re.IGNORECASE)
+    result = re.sub(r"\btopic\s*:\s*[^,]{0,140},\s*", "", result, flags=re.IGNORECASE)
+    result = re.sub(r"\bhigh quality cinematic documentary illustration\b,?\s*", "", result, flags=re.IGNORECASE)
+
+    fragments: list[str] = []
     for preset in STYLE_PRESETS.values():
-        for fragment in (preset.get("prompt_hint", ""), preset.get("label", "")):
-            frag = str(fragment).strip()
-            if frag:
-                result = re.sub(re.escape(frag), "", result, flags=re.IGNORECASE)
+        fragments.extend([str(preset.get("prompt_hint", "")), str(preset.get("label", ""))])
+    for profile in STYLE_PROFILES.values():
+        fragments.extend(str(value) for value in profile.values() if isinstance(value, str))
+    for boost in STYLE_PROMPT_BOOSTS.values():
+        fragments.append(str(boost))
+        fragments.extend(part.strip() for part in str(boost).split(",") if len(part.strip()) >= 12)
+    fragments.extend([
+        "crisp linework", "hand-drawn shapes", "muted earth tones", "paper grain", "varied composition",
+        "bold ink lines", "dramatic shading", "vivid colors", "heavy inks", "halftone dots",
+        "dramatic foreshortening", "punchy saturated colors", "action framing",
+    ])
+    for fragment in sorted({f.strip() for f in fragments if f and len(f.strip()) >= 4}, key=len, reverse=True):
+        result = re.sub(re.escape(fragment), "", result, flags=re.IGNORECASE)
+
     result = re.sub(
-        r"^(realistic|photorealistic|manga|comics?|watercolor|minimalist?|noir|franco[- ]belgian|bd franco[- ]belge)\s+style\s*,\s*",
+        r"\b(realistic|photorealistic|manga|comics?|watercolor|minimalist?|noir|franco[- ]belgian|bd franco[- ]belge|american superhero comic|editorial illustration)\s+style\b,?\s*",
         "",
         result,
         flags=re.IGNORECASE,
     )
-    result = re.sub(r"^black and white with red accents,\s*dynamic composition,\s*", "", result, flags=re.IGNORECASE)
     result = re.sub(r"^(visual style|style|image style)\s*:\s*", "", result, flags=re.IGNORECASE)
+    result = re.sub(r"(?:^|,\s*)(?:and\s+)?(?:no\s+)?(?:typography|letters|readable words|captions|subtitles|labels|signs|watermark|user interface|poster text|diagrams|text blocks)\b[^,]*(?=,|$)", "", result, flags=re.IGNORECASE)
     result = re.sub(r"\s*,\s*,+", ",", result)
+    result = re.sub(r"^\s*,\s*|\s*,\s*$", "", result)
     return result.strip(" ,")
 
 
 def styled_slide_description(description: str, style: str, aspect: str) -> str:
     """Store a human-visible description that reflects the selected style and format."""
-    preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
-    base = strip_known_style_hints(description)
-    format_hint = "portrait 9:16 vertical composition" if aspect == "portrait" else "landscape 16:9 widescreen composition"
-    return f"{preset['prompt_hint']}, {format_hint}, {base}".strip(" ,")
+    return build_style_prompt(description, style, aspect)
 
 
 STYLE_PRESETS = {
     "realistic": {
         "label": "photorealistic cinematic",
-        "prompt_hint": "photorealistic, cinematic lighting, 8k, detailed",
+        "prompt_hint": "photorealism, documentary photography, natural light, realistic skin texture, authentic materials",
         "bg": (23, 27, 34), "fg": (245, 241, 230), "accent": (210, 172, 94), "accent2": (74, 112, 150),
         "texture": "photo", "font_scale": 1.0,
     },
     "manga": {
         "label": "manga illustration",
-        "prompt_hint": "manga style, black and white with red accents, dynamic composition",
+        "prompt_hint": "Japanese manga style, bold black linework, screentone shading, expressive faces, dynamic composition",
         "bg": (245, 244, 238), "fg": (24, 24, 28), "accent": (230, 54, 78), "accent2": (45, 45, 50),
         "texture": "speedlines", "font_scale": 1.05,
     },
     "illustration": {
         "label": "editorial illustration",
-        "prompt_hint": "editorial illustration, clean lines, muted earth tones, thoughtful composition",
+        "prompt_hint": "digital illustration, clean contour lines, muted earth tones, book-cover clarity, thoughtful composition",
         "bg": (238, 230, 214), "fg": (42, 48, 56), "accent": (92, 126, 103), "accent2": (196, 112, 74),
         "texture": "paper", "font_scale": 1.0,
     },
     "bd_franco_belge": {
-        "label": "Franco-Belgian comic",
-        "prompt_hint": "Franco-Belgian comic style, ligne claire, vivid colors, Tintin-inspired",
+        "label": "Franco-Belgian bande dessinée",
+        "prompt_hint": "ligne claire, European adventure-comic feel, bright flat colors, clean contour lines, elegant composition",
         "bg": (251, 239, 202), "fg": (30, 30, 30), "accent": (35, 113, 183), "accent2": (223, 71, 62),
         "texture": "halftone", "font_scale": 1.0,
     },
     "comics": {
-        "label": "American comics",
-        "prompt_hint": "American superhero comic style, bold ink lines, dramatic shading, vivid colors",
+        "label": "comic book illustration",
+        "prompt_hint": "graphic illustration, comic art, graphic novel art, bold ink outlines, dramatic shading",
         "bg": (252, 222, 74), "fg": (20, 22, 30), "accent": (210, 31, 44), "accent2": (36, 91, 185),
         "texture": "halftone", "font_scale": 1.1,
     },
     "noir": {
-        "label": "noir graphic novel",
-        "prompt_hint": "noir graphic novel style, high contrast black and white, dramatic shadows, moody",
+        "label": "film noir",
+        "prompt_hint": "Neo-Noir, monochrome, high contrast, dramatic shadows, cinematic mystery",
         "bg": (12, 13, 15), "fg": (235, 235, 225), "accent": (180, 180, 170), "accent2": (90, 90, 90),
         "texture": "noir", "font_scale": 1.0,
     },
     "watercolor": {
-        "label": "watercolor",
-        "prompt_hint": "watercolor painting, soft washes, gentle gradients, artistic, delicate",
+        "label": "watercolor painting",
+        "prompt_hint": "soft washes, transparent effects, delicate gradients, luminous edges, paper texture",
         "bg": (237, 243, 238), "fg": (45, 65, 75), "accent": (92, 146, 163), "accent2": (205, 143, 115),
         "texture": "watercolor", "font_scale": 1.0,
     },
     "minimal": {
-        "label": "minimalist",
-        "prompt_hint": "minimalist flat illustration, clean geometric shapes, limited color palette, modern",
+        "label": "minimalist design",
+        "prompt_hint": "simple, clean, uncluttered, modern, elegant, geometric shapes",
         "bg": (246, 246, 242), "fg": (22, 26, 32), "accent": (20, 20, 20), "accent2": (130, 130, 130),
         "texture": "minimal", "font_scale": 1.0,
     },
 }
+
+STYLE_PROMPT_BOOSTS = {
+    "realistic": "real-world textures, shallow depth of field, soft film grain, honest camera perspective, lifelike details",
+    "manga": "Japanese manga panel layout, energetic speed lines, selective red accents, crisp black ink, punchy page rhythm",
+    "illustration": "book-cover feel, paper grain, balanced composition, restrained palette, elegant editorial polish",
+    "bd_franco_belge": "European adventure-comic framing, crisp ink edges, spacious panels, classic album storytelling",
+    "comics": "halftone dots, dynamic foreshortening, saturated action colors, cinematic panel energy, heavy inks",
+    "noir": "chiaroscuro lighting, smoky rainy atmosphere, hard-boiled mood, deep blacks, stark silhouette contrast",
+    "watercolor": "pigment blooms, visible paper texture, wet-on-wet softness, airy washes, hand-painted transparency",
+    "minimal": "generous negative space, flat vector feel, quiet visual tension, precise geometry, uncluttered layout",
+}
+
+
+def _style_boost(style: str) -> str:
+    return STYLE_PROMPT_BOOSTS.get(style, STYLE_PROMPT_BOOSTS["illustration"])
+
+
+STYLE_PROFILES = {
+    "realistic": {
+        "label": "photorealistic cinematic",
+        "medium": "photographic realism, documentary still",
+        "palette": "true-to-life colors, natural skin tones, subdued earth shadows",
+        "line_camera": "35mm documentary framing, eye-level perspective, crisp lens realism",
+        "composition": "grounded real-world staging with believable depth and clear spatial layers",
+        "lighting": "soft natural light, honest shadows, subtle film grain",
+        "positive": "photorealism, documentary photography, tactile materials, authentic textures, lifelike details",
+        "avoid": "no ink outlines, no watercolor blooms, no comic halftone, no flat vector shapes, no painterly abstraction",
+        "cross_style_negative": "do not drift into comics, watercolor, noir, or minimal design",
+    },
+    "manga": {
+        "label": "manga illustration",
+        "medium": "manga ink drawing with screentone accents",
+        "palette": "high-contrast black, white, and one selective accent color",
+        "line_camera": "bold contour lines, expressive faces, speed lines, dramatic crop",
+        "composition": "panel rhythm, energetic diagonals, clear action beats",
+        "lighting": "graphic contrast, sharp shadow blocks, punchy highlights",
+        "positive": "Japanese manga style, screentone shading, expressive faces, action pacing, crisp black ink",
+        "avoid": "no watercolor washes, no photorealism, no flat vector posters, no noir gloom, no soft pastel rendering",
+        "cross_style_negative": "do not blend with European comics, watercolor painting, film noir, or minimalist graphics",
+    },
+    "illustration": {
+        "label": "editorial illustration",
+        "medium": "editorial illustration on paper",
+        "palette": "muted earth tones with one restrained accent color",
+        "line_camera": "clean contour lines, thoughtful camera distance, calm observant framing",
+        "composition": "book-cover balance, clear subject hierarchy, open breathing room",
+        "lighting": "soft ambient light, subtle shading, paper grain",
+        "positive": "editorial illustration, clean contour lines, paper texture, composed storytelling, restrained sophistication",
+        "avoid": "no hard comic inks, no watercolor blooms, no monochrome noir, no flat vector minimalism, no photorealism",
+        "cross_style_negative": "do not borrow from comics, watercolor, noir, or minimal design",
+    },
+    "bd_franco_belge": {
+        "label": "Franco-Belgian bande dessinée",
+        "medium": "ligne claire comic art",
+        "palette": "bright flat colors, clean fills, classic album palette",
+        "line_camera": "precise contour lines, readable silhouettes, balanced camera distance",
+        "composition": "adventure-album storytelling, elegant staging, spacious panels",
+        "lighting": "clean daylight, even tonal separation, minimal noise",
+        "positive": "ligne claire, European adventure comic, crisp ink edges, clean storytelling",
+        "avoid": "no watercolor softness, no gritty noir shadows, no manga speed-line intensity, no photorealism",
+        "cross_style_negative": "do not drift into American superhero inks, watercolor washes, film noir, or minimal vector design",
+    },
+    "comics": {
+        "label": "comic book illustration",
+        "medium": "inked comic book art on paper",
+        "palette": "saturated primary colors, bold contrast, punchy color blocking",
+        "line_camera": "thick black outlines, dynamic foreshortening, low-angle action framing",
+        "composition": "panel-like staging, dramatic silhouette read, explosive page rhythm",
+        "lighting": "hard rim light, sharp shadow shapes, graphic highlight contrast",
+        "positive": "comic book illustration, graphic novel art, bold black outlines, halftone dots, heavy inks",
+        "avoid": "no watercolor washes, no monochrome noir, no flat vector minimalism, no photorealistic softness, no pastel editorial wash",
+        "cross_style_negative": "do not borrow watercolor transparency, noir monochrome, or minimal flatness",
+    },
+    "noir": {
+        "label": "film noir",
+        "medium": "black-and-white cinematic still",
+        "palette": "monochrome silver, charcoal, soot black, almost no color",
+        "line_camera": "oblique camera angles, deep perspective, silhouette-heavy framing",
+        "composition": "tension-filled negative space, claustrophobic compositions, Venetian-blind geometry",
+        "lighting": "chiaroscuro lighting, single-source practicals, deep pools of shadow",
+        "positive": "film noir, monochrome, smoky atmosphere, rain-slick surfaces, hard-boiled mystery",
+        "avoid": "no saturated color, no watercolor transparency, no comic halftone, no flat vector design, no cheerful illustration",
+        "cross_style_negative": "do not drift into watercolor softness, comic-book color pops, or minimal graphic flatness",
+    },
+    "watercolor": {
+        "label": "watercolor painting",
+        "medium": "transparent watercolor washes on cold-press paper",
+        "palette": "pale blue, sage, blush, ochre, muted lavender",
+        "line_camera": "loose contours, soft edges, pigment blooms, observed from a calm mid-distance",
+        "composition": "airy asymmetrical composition, generous white paper margins, breathing room",
+        "lighting": "diffuse daylight, luminous translucency, soft cast shadows",
+        "positive": "wet-on-wet softness, paper granulation, luminous washes, hand-painted transparency, transparent watercolor",
+        "avoid": "no hard ink outlines, no comic halftone, no monochrome noir, no flat vector shapes, no photorealistic gloss",
+        "cross_style_negative": "do not borrow comic inks, noir blacks, or minimal vector blocks",
+    },
+    "minimal": {
+        "label": "minimalist design",
+        "medium": "flat vector illustration",
+        "palette": "restricted off-white, charcoal, and one muted accent color",
+        "line_camera": "crisp geometry, simplified shapes, orthographic simplicity",
+        "composition": "large negative space, sparse objects, strict visual hierarchy",
+        "lighting": "even soft studio light, no visible texture, flat shading",
+        "positive": "minimalist design, flat vector feel, few shapes, elegant restraint, uncluttered layout, graphic clarity",
+        "avoid": "no brush texture, no halftone, no comic inks, no watercolor blooms, no photorealistic depth",
+        "cross_style_negative": "do not drift into comic inks, watercolor washes, or noir monochrome",
+    },
+}
+
+
+def _style_profile(style: str) -> dict[str, str]:
+    return STYLE_PROFILES.get(style, STYLE_PROFILES["illustration"])
+
+
+def _style_profile_block(style: str) -> str:
+    profile = _style_profile(style)
+    return (
+        f"STYLE PROFILE — {profile['label']}. "
+        f"medium: {profile['medium']}. "
+        f"palette: {profile['palette']}. "
+        f"line/camera: {profile['line_camera']}. "
+        f"composition: {profile['composition']}. "
+        f"lighting: {profile['lighting']}. "
+        f"positive anchors: {profile['positive']}. "
+        f"avoid: {profile['avoid']}. "
+        f"cross-style negatives: {profile['cross_style_negative']}"
+    )
+
+
+def _style_profile_prompt(scene_prompt: str, style: str, aspect: str, title: str = "") -> str:
+    scene = strip_known_style_hints(scene_prompt)
+    scene = re.sub(r"\s+", " ", str(scene or "")).strip(" ,")
+    if len(scene) < 24:
+        scene = "a visually grounded scene with concrete people, places, objects, and atmosphere"
+    scene = scene[:700]
+    title_hint = re.sub(r"\s+", " ", str(title or "")).strip()[:100]
+    title_clause = f"topic: {title_hint}, " if title_hint else ""
+    return (
+        f"{_style_profile_block(style)}; {_format_hint(aspect)}, {title_clause}scene: {scene}; "
+        "single clear frame, preserve the scene facts, no readable text, no captions, no subtitles, "
+        "no labels, no signs, no watermark, no logos, no diagrams"
+    ).strip(" ,")
+
+
+def _format_hint(aspect: str) -> str:
+    return "portrait 9:16 vertical composition" if aspect == "portrait" else "landscape 16:9 widescreen composition"
+
+
+def build_style_prompt(scene_prompt: str, style: str, aspect: str, title: str = "") -> str:
+    """Build the final image prompt with a strong style lock and scene-specific content."""
+    return _style_profile_prompt(scene_prompt, style, aspect, title)
 
 # ---------------------------------------------------------------------------
 # Utilities
@@ -507,22 +694,9 @@ def align_segments_to_intervals(segments: list[dict], interval: int, total_durat
 # LLM prompt generation via Ollama
 # ---------------------------------------------------------------------------
 
-def _sanitize_image_prompt(prompt: str, preset_hint: str, title: str) -> str:
+def _sanitize_image_prompt(prompt: str, style: str, aspect: str, title: str) -> str:
     """Keep image prompts visual, English-oriented, and hostile to rendered text."""
-    prompt = re.sub(r"\s+", " ", str(prompt or "")).strip()
-    prompt = re.sub(r"\[[0-9]+\]", "", prompt).strip(" -:\t")
-    if len(prompt) < 24:
-        prompt = "a cinematic documentary scene showing people, objects, and atmosphere that symbolize the topic"
-    prompt = prompt[:700]
-    banned = (
-        "no typography, no letters, no readable words, no captions, no subtitles, no labels, "
-        "no signs, no watermark, no user interface, no poster text, no diagrams, no text blocks"
-    )
-    return (
-        f"{preset_hint}, high quality cinematic documentary illustration, topic: {title[:100]}, "
-        f"visual scene in English: {prompt}, single clear scene, strong composition, expressive lighting, "
-        f"show concrete people, places, objects, and atmosphere rather than written explanations, {banned}"
-    )
+    return build_style_prompt(prompt, style, aspect, title)
 
 
 def _generate_english_visual_descriptions(
@@ -604,7 +778,7 @@ def _generate_english_visual_descriptions(
     return descriptions
 
 
-def generate_fast_image_prompts(segments: list[dict], style: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
+def generate_fast_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
     """Generate English visual prompts; never feed raw narration text to the image model."""
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
     title_hint = re.sub(r"\s+", " ", title[:100] or "documentary scene").strip()
@@ -615,13 +789,13 @@ def generate_fast_image_prompts(segments: list[dict], style: str, title: str, so
             f"a symbolic documentary scene about {title_hint}, with researchers, decision makers, archival objects, dramatic light, and a clear visual metaphor for change and consequences"
             for _ in segments
         ]
-    return [_sanitize_image_prompt(desc, preset['prompt_hint'], title_hint) for desc in descriptions]
+    return [_sanitize_image_prompt(desc, style, aspect, title_hint) for desc in descriptions]
 
 
-def generate_image_prompts(segments: list[dict], style: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
+def generate_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
     """Ask Ollama LLM to generate an image prompt for each segment unless VIDEO_FAST_PROMPTS is enabled."""
     if os.environ.get("VIDEO_FAST_PROMPTS", "1").lower() not in {"0", "false", "no"}:
-        return generate_fast_image_prompts(segments, style, title, source_text, progress_cb=progress_cb, cancel_cb=cancel_cb)
+        return generate_fast_image_prompts(segments, style, aspect, title, source_text, progress_cb=progress_cb, cancel_cb=cancel_cb)
 
     ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     ollama_model = os.environ.get("OLLAMA_MODEL", "qwythos:9b-q4")
@@ -648,7 +822,8 @@ def generate_image_prompts(segments: list[dict], style: str, title: str, source_
             "You are an art director creating image prompts for an illustrated video about: "
             f"{title}. "
             "For each numbered text segment, generate ONE detailed image prompt in English. "
-            f"The overall style is: {preset['label']}. {preset['prompt_hint']}. "
+            f"The overall style is locked to: {_style_profile_block(style)}. "
+            "Stay strictly inside this profile and do not blend in other visual styles. "
             "\n\n"
             "MANDATORY RULES:\n"
             "1. FIRST identify the exact time period (century/decade) and location for each segment.\n"
@@ -692,7 +867,8 @@ def generate_image_prompts(segments: list[dict], style: str, title: str, source_
             for seg in batch:
                 prompts.append(_sanitize_image_prompt(
                     f"a documentary scene symbolizing this segment in the precise historical or institutional context of {title}, with period-accurate people, clothing, architecture, tools, documents, maps, furniture, and atmosphere, avoiding anachronisms",
-                    preset['prompt_hint'],
+                    style,
+                    aspect,
                     title,
                 ))
             continue
@@ -713,17 +889,19 @@ def generate_image_prompts(segments: list[dict], style: str, title: str, source_
                     while len(prompts) < idx:
                         prompts.append(_sanitize_image_prompt(
                             f"a documentary scene symbolizing the meaning of this segment, with concrete people, setting, objects, and atmosphere connected to {title}",
-                            preset['prompt_hint'],
+                            style,
+                            aspect,
                             title,
                         ))
-                    prompts.append(prompt_text)
+                    prompts.append(_sanitize_image_prompt(prompt_text, style, aspect, title))
 
         # Fill any missing prompts in this batch
         while len(prompts) < batch_start + len(batch):
             seg_idx = len(prompts)
             prompts.append(_sanitize_image_prompt(
                 f"a documentary scene symbolizing the meaning of this segment, with concrete people, setting, objects, and atmosphere connected to {title}",
-                preset['prompt_hint'],
+                style,
+                aspect,
                 title,
             ))
 
@@ -754,7 +932,7 @@ def _flux2_klein_api_workflow(prompt: str, width: int, height: int, seed: int, s
         raise RuntimeError(f"Flux.2 Klein blueprint has no subgraph: {blueprint}")
     sg = subgraphs[0]
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
-    full_prompt = f"{prompt}, {preset['prompt_hint']}"
+    full_prompt = prompt
     external_values = {
         0: full_prompt,
         1: width,
@@ -865,8 +1043,8 @@ def generate_image_lens(prompt: str, aspect: str, style: str, index: int, steps:
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
     aspect_ratio = "16:9" if aspect == "landscape" else "9:16"
     full_prompt = (
-        f"{prompt}, {preset['prompt_hint']}, high quality image, coherent scene, "
-        "no typography, no letters, no words, no captions, no subtitles, no labels, no signs, no watermark"
+        f"{prompt}, high quality image, coherent scene"
+        " no typography, no letters, no words, no captions, no subtitles, no labels, no signs, no watermark"
     )
     prefix = f"insightslm_lens_{int(time.time())}_{index:04d}"
     workflow = {
@@ -951,7 +1129,7 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: 
     model_label = str(model_cfg["label"])
 
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
-    full_prompt = f"{prompt}, {preset['prompt_hint']}"
+    full_prompt = prompt
     logging.info("%s prompt [%d]: %s", model_label, index, full_prompt[:300])
 
     if aspect == "landscape":
@@ -1364,6 +1542,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
         prompts = generate_image_prompts(
             aligned,
             style,
+            aspect,
             title,
             source_text,
             progress_cb=lambda i, total: update_progress(notebook_id, f"Génération des descriptions d\'images {i}/{total}"),
@@ -1432,7 +1611,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 slides.append({
                     "index": i,
                     "image_url": preview_url,
-                    "description": prompt,
+                    "description": styled_slide_description(prompt, style, aspect),
                     "text": aligned[i].get("text", ""),
                     "provider": provider,
                     "style": style,
@@ -1457,7 +1636,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
             slides.append({
                 "index": i,
                 "image_url": preview_url,
-                "description": prompt,
+                "description": styled_slide_description(prompt, style, aspect),
                 "text": aligned[i].get("text", ""),
                 "provider": "Pillow",
                 "style": style,
@@ -2162,7 +2341,8 @@ class Handler(BaseHTTPRequestHandler):
                 post_error(self, 400, "description is required")
                 return
             visual_description = strip_known_style_hints(description)
-            stored_description = styled_slide_description(visual_description, style, aspect)
+            image_prompt = build_style_prompt(visual_description, style, aspect)
+            stored_description = image_prompt
             while len(slides) <= index:
                 slides.append({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": ""})
             slides[index] = {**slides[index], "index": index, "description": stored_description, "status": "regenerating", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
@@ -2178,13 +2358,13 @@ class Handler(BaseHTTPRequestHandler):
                         provider_attempts = (["local", "fal"] if image_provider == "auto" else [image_provider])
                         for attempt in provider_attempts:
                             if attempt == "lens":
-                                img_bytes = generate_image_lens(visual_description, aspect, style, index, steps=image_steps)
+                                img_bytes = generate_image_lens(image_prompt, aspect, style, index, steps=image_steps)
                                 provider = "ComfyUI Lens" if img_bytes else provider
                             elif attempt == "local":
-                                img_bytes = generate_image_comfy(visual_description, aspect, style, index, steps=image_steps)
+                                img_bytes = generate_image_comfy(image_prompt, aspect, style, index, steps=image_steps)
                                 provider = "ComfyUI Flux.2 Klein" if img_bytes else provider
                             elif attempt == "fal":
-                                img_bytes, fal_label = generate_image_fal(visual_description, aspect, style, index, model=image_model, steps=image_steps)
+                                img_bytes, fal_label = generate_image_fal(image_prompt, aspect, style, index, model=image_model, steps=image_steps)
                                 provider = fal_label if img_bytes else provider
                             if img_bytes:
                                 break
