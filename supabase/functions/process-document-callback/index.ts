@@ -31,6 +31,36 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
+    const { data: existingSource, error: sourceLookupError } = await supabaseClient
+      .from('sources')
+      .select('id, title, processing_status')
+      .eq('id', source_id)
+      .maybeSingle()
+
+    if (sourceLookupError) {
+      console.error('Error fetching source before callback update:', sourceLookupError)
+      return new Response(
+        JSON.stringify({ error: 'Failed to look up source', details: sourceLookupError }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    if (!existingSource) {
+      console.log('Skipping callback because the source no longer exists:', source_id)
+      return new Response(
+        JSON.stringify({ success: true, skipped: true, reason: 'source_missing' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    if (existingSource.processing_status === 'cancelled') {
+      console.log('Skipping callback because the source was cancelled:', source_id)
+      return new Response(
+        JSON.stringify({ success: true, skipped: true, reason: 'source_cancelled' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Prepare update data
     const updateData: any = {
       processing_status: status || 'completed',
@@ -64,8 +94,9 @@ serve(async (req) => {
       .from('sources')
       .update(updateData)
       .eq('id', source_id)
+      .neq('processing_status', 'cancelled')
       .select()
-      .single()
+      .maybeSingle()
 
     if (updateError) {
       console.error('Error updating source:', updateError)
@@ -75,7 +106,63 @@ serve(async (req) => {
       )
     }
 
+    if (!data) {
+      console.log('Skipping callback because the source disappeared or was cancelled during update:', source_id)
+      return new Response(
+        JSON.stringify({ success: true, skipped: true, reason: 'source_disappeared_or_cancelled' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     console.log('Source updated successfully:', data);
+
+    // If the initial notebook title/content generation is still spinning, unblock it
+    // from the processed source itself. The n8n title workflow can accept work in
+    // background without later updating the notebook, so completed source callbacks
+    // are the reliable point where we know we have title/summary/content.
+    if ((updateData.processing_status || status || 'completed') === 'completed') {
+      const { data: notebook, error: notebookLookupError } = await supabaseClient
+        .from('notebooks')
+        .select('id, title, generation_status')
+        .eq('id', data.notebook_id)
+        .maybeSingle()
+
+      if (notebookLookupError) {
+        console.error('Notebook lookup error after source callback:', notebookLookupError)
+      } else if (notebook && ['pending', 'generating'].includes(notebook.generation_status || '')) {
+        const sourceTitle = String(updateData.title || data.display_name || data.title || 'Notebook').trim()
+        const sourceSummary = String(updateData.summary || data.summary || '').trim()
+        const cleanTitle = sourceTitle.replace(/\s+/g, ' ').slice(0, 140) || 'Notebook'
+        const cleanSummary = sourceSummary.replace(/\s+/g, ' ').slice(0, 700) || null
+        const exampleQuestions = [
+          'Quels sont les points clés ?',
+          'Quel contexte faut-il retenir ?',
+          'Quelles idées sont importantes ?',
+          'Quels détails méritent attention ?',
+          'Que peut-on conclure ?'
+        ]
+
+        const { error: notebookUpdateError } = await supabaseClient
+          .from('notebooks')
+          .update({
+            title: cleanTitle,
+            description: cleanSummary,
+            icon: '📝',
+            color: 'gray',
+            example_questions: exampleQuestions,
+            generation_status: 'completed',
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', data.notebook_id)
+          .in('generation_status', ['pending', 'generating'])
+
+        if (notebookUpdateError) {
+          console.error('Notebook fallback update error:', notebookUpdateError)
+        } else {
+          console.log('Notebook generation completed from processed source callback:', data.notebook_id)
+        }
+      }
+    }
 
     return new Response(
       JSON.stringify({ success: true, message: 'Source updated successfully', data }),

@@ -48,9 +48,25 @@ const AddSourcesDialog = ({
     isGenerating
   } = useNotebookGeneration();
 
-  const {
+  const { 
     toast
   } = useToast();
+
+  const isSourceInactive = useCallback(async (sourceId: string) => {
+    const { data, error } = await supabase
+      .from('sources')
+      .select('processing_status')
+      .eq('id', sourceId)
+      .maybeSingle();
+
+    if (error) {
+      console.warn('Unable to confirm source status before continuing processing:', error);
+      return true;
+    }
+
+    const activeStatuses = ['pending', 'uploading', 'processing'];
+    return !data || !activeStatuses.includes(data.processing_status);
+  }, []);
 
   // Reset local processing state when dialog opens
   useEffect(() => {
@@ -91,7 +107,12 @@ const AddSourcesDialog = ({
       console.log('Starting file processing for:', file.name, 'source:', sourceId);
       const fileType = file.type.includes('pdf') ? 'pdf' : file.type.includes('audio') ? 'audio' : 'text';
 
-      // Update status à envoyering
+      if (await isSourceInactive(sourceId)) {
+        console.log('Skipping file processing because the source was cancelled or removed before upload started:', sourceId);
+        return;
+      }
+
+      // Update status à envoyer
       updateSource({
         sourceId,
         updates: {
@@ -102,9 +123,14 @@ const AddSourcesDialog = ({
       // Upload the file
       const filePath = await uploadFile(file, notebookId, sourceId);
       if (!filePath) {
-        throw new Erreur('File upload failed - no file path returned');
+        throw new Error('File upload failed - no file path returned');
       }
       console.log('File uploaded successfully:', filePath);
+
+      if (await isSourceInactive(sourceId)) {
+        console.log('Skipping further processing because the source was cancelled or removed after upload:', sourceId);
+        return;
+      }
 
       // Update with file path and set to processing
       updateSource({
@@ -115,6 +141,11 @@ const AddSourcesDialog = ({
         }
       });
 
+      if (await isSourceInactive(sourceId)) {
+        console.log('Skipping processing because the source was cancelled or removed after status update:', sourceId);
+        return;
+      }
+
       // Start document processing
       try {
         await processDocumentAsync({
@@ -122,6 +153,11 @@ const AddSourcesDialog = ({
           filePath,
           sourceType: fileType
         });
+
+        if (await isSourceInactive(sourceId)) {
+          console.log('Skipping notebook generation because the source was cancelled or removed during processing:', sourceId);
+          return;
+        }
 
         // Generate notebook content
         await generateNotebookContentAsync({
@@ -133,6 +169,11 @@ const AddSourcesDialog = ({
       } catch (processingErreur) {
         console.error('Document processing failed:', processingErreur);
 
+        if (await isSourceInactive(sourceId)) {
+          console.log('Skipping failure status update because the source was cancelled or removed:', sourceId);
+          return;
+        }
+
         // Update to completed with basic info if processing fails
         updateSource({
           sourceId,
@@ -143,6 +184,11 @@ const AddSourcesDialog = ({
       }
     } catch (error) {
       console.error('File processing failed for:', file.name, error);
+
+      if (await isSourceInactive(sourceId)) {
+        console.log('Skipping failure status update because the source was cancelled or removed:', sourceId);
+        return;
+      }
 
       // Update status to failed
       updateSource({
@@ -279,6 +325,11 @@ const AddSourcesDialog = ({
         }
       });
 
+      if (await isSourceInactive(createdSource.id)) {
+        console.log('Skipping text processing because the source was cancelled or removed:', createdSource.id);
+        return;
+      }
+
       // Send to webhook endpoint with source ID
       const { data, error } = await supabase.functions.invoke('process-additional-sources', {
         body: {
@@ -363,13 +414,33 @@ const AddSourcesDialog = ({
       // Combine all created sources
       const allCreatedSources = [firstSource, ...remainingSources];
 
-      // Send to webhook endpoint with all source IDs
+      const activeSourceEntries = [] as Array<{ sourceId: string; url: string }>;
+      for (let index = 0; index < allCreatedSources.length; index += 1) {
+        const source = allCreatedSources[index];
+        const sourceUrl = urls[index];
+        if (await isSourceInactive(source.id)) {
+          console.log('Skipping cancelled or removed website source before webhook dispatch:', source.id);
+          continue;
+        }
+        activeSourceEntries.push({ sourceId: source.id, url: sourceUrl });
+      }
+
+      if (activeSourceEntries.length === 0) {
+        console.log('All website sources were cancelled or removed before webhook dispatch');
+        toast({
+          title: 'Traitement annulé',
+          description: 'Aucune source web active à traiter.',
+        });
+        return;
+      }
+
+      // Send to webhook endpoint with all active source IDs
       const { data, error } = await supabase.functions.invoke('process-additional-sources', {
         body: {
           type: 'multiple-websites',
           notebookId,
-          urls,
-          sourceIds: allCreatedSources.map(source => source.id), // Pass array of source IDs
+          urls: activeSourceEntries.map(entry => entry.url),
+          sourceIds: activeSourceEntries.map(entry => entry.sourceId), // Pass array of source IDs
           timestamp: new Date().toISOString()
         }
       });

@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Plus, MoreVertical, Trash2, Edit, Loader2, CheckCircle, XCircle, Upload } from 'lucide-react';
+import { Plus, MoreVertical, Trash2, Edit, Loader2, CheckCircle, XCircle, Upload, Ban } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
@@ -11,6 +11,7 @@ import RenameSourceDialog from './RenameSourceDialog';
 import SourceContentViewer from '@/components/chat/SourceContentViewer';
 import { useSources } from '@/hooks/useSources';
 import { useSourceDelete } from '@/hooks/useSourceDelete';
+import { useSourceCancel } from '@/hooks/useSourceCancel';
 import { Citation } from '@/types/message';
 
 interface SourcesSidebarProps {
@@ -43,6 +44,11 @@ const SourcesSidebar = ({
     deleteSource,
     isDeleting
   } = useSourceDelete();
+
+  const {
+    cancelSource,
+    isCancelling
+  } = useSourceCancel();
 
   // Get the source content for the selected citation
   const getSourceContent = (citation: Citation) => {
@@ -119,14 +125,39 @@ const SourcesSidebar = ({
         return <XCircle className="h-4 w-4 text-red-500" />;
       case 'pending':
         return <Loader2 className="h-4 w-4 animate-pulse text-gray-500" />;
+      case 'cancelled':
+        return <Ban className="h-4 w-4 text-gray-400" />;
       default:
         return null;
+    }
+  };
+
+  const getProcessingStatusLabel = (status: string) => {
+    switch (status) {
+      case 'uploading':
+        return 'Envoi';
+      case 'processing':
+        return 'Traitement';
+      case 'completed':
+        return 'Terminée';
+      case 'failed':
+        return 'Échec';
+      case 'pending':
+        return 'En attente';
+      case 'cancelled':
+        return 'Annulée';
+      default:
+        return 'Inconnue';
     }
   };
 
   const handleRemoveSource = (source: any) => {
     setSelectedSource(source);
     setShowDeleteDialog(true);
+  };
+
+  const handleCancelSource = (source: any) => {
+    cancelSource(source.id);
   };
 
   const handleRenameSource = (source: any) => {
@@ -251,18 +282,65 @@ const SourcesSidebar = ({
               {sources.map((source) => (
                 <ContextMenu key={source.id}>
                   <ContextMenuTrigger>
-                    <Card className="p-3 border border-gray-200 cursor-pointer hover:bg-gray-50" onClick={() => handleSourceClick(source)}>
-                      <div className="flex items-start justify-between space-x-3">
-                        <div className="flex items-center space-x-2 flex-1 min-w-0">
-                          <div className="w-6 h-6 bg-white rounded border border-gray-200 flex items-center justify-center flex-shrink-0 overflow-hidden">
-                            {renderSourceIcon(source.type)}
+                    <Card className="p-3 border border-gray-200 cursor-pointer hover:bg-gray-50 transition-colors" onClick={() => handleSourceClick(source)}>
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center space-x-2 flex-1 min-w-0">
+                            <div className="w-6 h-6 bg-white rounded border border-gray-200 flex items-center justify-center flex-shrink-0 overflow-hidden">
+                              {renderSourceIcon(source.type)}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <span className="text-sm text-gray-900 truncate block">{source.title}</span>
+                              <span className="text-xs text-gray-500 block mt-0.5">{getProcessingStatusLabel(source.processing_status)}</span>
+                            </div>
                           </div>
-                          <div className="flex-1 min-w-0">
-                            <span className="text-sm text-gray-900 truncate block">{source.title}</span>
+                          <div className="flex-shrink-0 flex items-center gap-2 py-[2px]">
+                            {renderProcessingStatus(source.processing_status)}
                           </div>
                         </div>
-                        <div className="flex-shrink-0 py-[4px]">
-                          {renderProcessingStatus(source.processing_status)}
+
+                        <div className="flex flex-wrap gap-2">
+                          {['pending', 'uploading', 'processing'].includes(source.processing_status) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-amber-700 border-amber-200 hover:bg-amber-50 hover:text-amber-800"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCancelSource(source);
+                              }}
+                              disabled={isCancelling || isDeleting}
+                            >
+                              <Ban className="h-4 w-4 mr-1.5" />
+                              Annuler
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRenameSource(source);
+                            }}
+                            disabled={isCancelling || isDeleting}
+                          >
+                            <Edit className="h-4 w-4 mr-1.5" />
+                            Renommer
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 text-red-600 hover:text-red-700 hover:bg-red-50"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemoveSource(source);
+                            }}
+                            disabled={isDeleting || isCancelling}
+                          >
+                            <Trash2 className="h-4 w-4 mr-1.5" />
+                            Supprimer
+                          </Button>
                         </div>
                       </div>
                     </Card>
@@ -272,6 +350,12 @@ const SourcesSidebar = ({
                       <Edit className="h-4 w-4 mr-2" />
                       Renommer la source
                     </ContextMenuItem>
+                    {['pending', 'uploading', 'processing'].includes(source.processing_status) && (
+                      <ContextMenuItem onClick={() => handleCancelSource(source)}>
+                        <Ban className="h-4 w-4 mr-2" />
+                        Annuler le traitement
+                      </ContextMenuItem>
+                    )}
                     <ContextMenuItem onClick={() => handleRemoveSource(source)} className="text-red-600 focus:text-red-600">
                       <Trash2 className="h-4 w-4 mr-2" />
                       Supprimer la source

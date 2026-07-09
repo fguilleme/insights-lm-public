@@ -85,6 +85,28 @@ serve(async (req) => {
       )
     }
 
+    const { data: currentSource, error: currentSourceError } = await supabaseClient
+      .from('sources')
+      .select('processing_status')
+      .eq('id', sourceId)
+      .maybeSingle()
+
+    if (currentSourceError) {
+      console.error('Source status lookup error before processing:', currentSourceError)
+      return new Response(
+        JSON.stringify({ error: 'Failed to look up source status', details: currentSourceError }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    if (!currentSource || currentSource.processing_status === 'cancelled') {
+      console.log('Skipping document processing because the source no longer exists or was cancelled:', sourceId)
+      return new Response(
+        JSON.stringify({ success: true, skipped: true, reason: 'source_cancelled_or_missing' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     console.log('Processing document:', { source_id: sourceId, file_path: filePath, source_type: sourceType, user_id: user.id });
 
     // Get environment variables
@@ -94,11 +116,19 @@ serve(async (req) => {
     if (!webhookUrl) {
       console.error('Missing DOCUMENT_PROCESSING_WEBHOOK_URL environment variable')
 
-      // Update source status to failed
-      await supabaseClient
+      const { data: beforeFailureUpdate } = await supabaseClient
         .from('sources')
-        .update({ processing_status: 'failed' })
+        .select('processing_status')
         .eq('id', sourceId)
+        .maybeSingle()
+
+      // Update source status to failed unless it was cancelled or removed
+      if (beforeFailureUpdate?.processing_status !== 'cancelled') {
+        await supabaseClient
+          .from('sources')
+          .update({ processing_status: 'failed' })
+          .eq('id', sourceId)
+      }
 
       return new Response(
         JSON.stringify({ error: 'Document processing webhook URL not configured' }),
@@ -141,11 +171,21 @@ serve(async (req) => {
       const errorText = await response.text();
       console.error('Webhook call failed:', response.status, errorText);
 
-      // Update source status to failed
-      await supabaseClient
+      const { data: failedSourceStatus } = await supabaseClient
         .from('sources')
-        .update({ processing_status: 'failed' })
+        .select('processing_status')
         .eq('id', sourceId)
+        .maybeSingle()
+
+      if (failedSourceStatus?.processing_status !== 'cancelled') {
+        // Update source status to failed
+        await supabaseClient
+          .from('sources')
+          .update({ processing_status: 'failed' })
+          .eq('id', sourceId)
+      } else {
+        console.log('Skipping failed-status update because the source was cancelled:', sourceId)
+      }
 
       return new Response(
         JSON.stringify({ error: 'Document processing failed', details: errorText }),

@@ -10,6 +10,22 @@ export const useSources = (notebookId?: string) => {
   const queryClient = useQueryClient();
   const { generateNotebookContentAsync } = useNotebookGeneration();
 
+  const isSourceCancelledOrMissing = async (sourceId: string) => {
+    const { data, error } = await supabase
+      .from('sources')
+      .select('processing_status')
+      .eq('id', sourceId)
+      .maybeSingle();
+
+    if (error) {
+      console.warn('Unable to confirm source status before generation:', error);
+      return true;
+    }
+
+    const activeStatuses = ['pending', 'uploading', 'processing'];
+    return !data || !activeStatuses.includes(data.processing_status);
+  };
+
   const {
     data: sources = [],
     isLoading,
@@ -160,6 +176,12 @@ export const useSources = (notebookId?: string) => {
           .single();
         
         if (notebook?.generation_status === 'pending') {
+          const sourceCancelled = await isSourceCancelledOrMissing(newSource.id);
+          if (sourceCancelled) {
+            console.log('Skipping notebook generation because the source was cancelled or removed:', newSource.id);
+            return;
+          }
+
           console.log('Triggering notebook content generation...');
           
           // Determine if we can trigger generation based on source type and available data
@@ -210,8 +232,19 @@ export const useSources = (notebookId?: string) => {
     onSuccess: async (updatedSource) => {
       // The Realtime subscription will handle updating the cache
       
+      if (updatedSource.processing_status === 'cancelled') {
+        console.log('Skipping notebook generation because the source is cancelled:', updatedSource.id);
+        return;
+      }
+
       // If file_path was added and this is the first source, trigger generation
       if (updatedSource.file_path && notebookId) {
+        const sourceCancelled = await isSourceCancelledOrMissing(updatedSource.id);
+        if (sourceCancelled) {
+          console.log('Skipping notebook generation because the source was cancelled or removed:', updatedSource.id);
+          return;
+        }
+
         const currentSources = queryClient.getQueryData(['sources', notebookId]) as any[] || [];
         const isFirstSource = currentSources.length === 1;
         
