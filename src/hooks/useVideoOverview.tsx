@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 export interface GenerateVideoOverviewOptions {
   notebookId: string;
   style?: string;
+  customStylePrompt?: string;
   aspect?: 'landscape' | 'portrait';
   intervalSeconds?: number;
   imageSteps?: number;
@@ -71,10 +72,7 @@ export const useVideoOverview = (notebookId?: string) => {
             if (newData.video_overview_generation_status === 'completed' && newData.video_overview_url) {
               setIsGeneratingVideo(false);
               setVideoProgress(null);
-              toast({
-                title: 'Vidéo prête',
-                description: 'La vidéo illustrée est disponible.',
-              });
+              // Quiet success path: the video card/status already updates live.
               queryClient.invalidateQueries({ queryKey: ['notebooks'] });
             } else if (newData.video_overview_generation_status === 'failed') {
               setIsGeneratingVideo(false);
@@ -96,7 +94,7 @@ export const useVideoOverview = (notebookId?: string) => {
   }, [notebookId, queryClient, toast]);
 
   const generateVideoOverview = useMutation({
-    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, imageModel, slideAnimationMode = 'still', audioSource = 'generated', importedAudioFile, audioHistoryId }: GenerateVideoOverviewOptions) => {
+    mutationFn: async ({ notebookId, style, customStylePrompt, aspect, intervalSeconds, imageSteps, imageProvider, imageModel, slideAnimationMode = 'still', audioSource = 'generated', importedAudioFile, audioHistoryId }: GenerateVideoOverviewOptions) => {
       setIsGeneratingVideo(true);
       setVideoGenerationStatus('generating');
 
@@ -125,6 +123,7 @@ export const useVideoOverview = (notebookId?: string) => {
         body: {
           notebookId,
           style,
+          customStylePrompt,
           aspect,
           intervalSeconds,
           imageSteps,

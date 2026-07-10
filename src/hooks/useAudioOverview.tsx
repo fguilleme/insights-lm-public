@@ -45,12 +45,8 @@ export const useAudioOverview = (notebookId?: string) => {
             
             if (newData.audio_overview_generation_status === 'completed' && newData.audio_overview_url) {
               setIsGenerating(false);
-              toast({
-                title: "Audio Overview Ready!",
-                description: "Your deep dive conversation is ready to play!",
-              });
-              
-              // Invalidate queries to refresh the UI
+              // Quiet success path: the UI already shows the new audio/history.
+              // Avoid toast spam on realtime refreshes and audio selection.
               queryClient.invalidateQueries({ queryKey: ['notebooks'] });
             } else if (newData.audio_overview_generation_status === 'failed') {
               setIsGenerating(false);

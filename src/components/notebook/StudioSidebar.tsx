@@ -268,6 +268,7 @@ const StudioSidebar = ({
   const [selectedTextModel, setSelectedTextModel] = useState('qwythos:9b-q4');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
+  const [customVideoStyle, setCustomVideoStyle] = useState('Calligraphy chinoises');
   const [selectedVideoAspect, setSelectedVideoAspect] = useState<'landscape' | 'portrait'>('landscape');
   const [selectedVideoInterval, setSelectedVideoInterval] = useState('30');
   const [selectedImageSteps, setSelectedImageSteps] = useState('32');
@@ -353,7 +354,15 @@ const StudioSidebar = ({
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
-  const videoSlides = useMemo(() => normalizeVideoSlides((notebook as any)?.video_overview_slides), [notebook]);
+  const customStyleForDisplay = (notebook as any)?.video_overview_style === 'custom'
+    ? ((notebook as any)?.video_overview_custom_style || 'Style custom')
+    : null;
+  const notebookVideoSlides = useMemo(() => normalizeVideoSlides((notebook as any)?.video_overview_slides), [notebook]);
+  const [optimisticVideoSlides, setOptimisticVideoSlides] = useState<any[] | null>(null);
+  useEffect(() => {
+    setOptimisticVideoSlides(null);
+  }, [(notebook as any)?.video_overview_slides]);
+  const videoSlides = optimisticVideoSlides || notebookVideoSlides;
   const currentSlide = videoSlides[currentSlideIndex] || null;
   const selectedImageVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'image') as SlideImageVariant | null : null;
   const selectedMotionVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'motion') as SlideMotionVariant | null : null;
@@ -398,16 +407,21 @@ const StudioSidebar = ({
   useEffect(() => {
     if (!currentSlide) return;
     if (currentSlide.style) {
-      setSelectedVideoStyle(currentSlide.style);
+      if (String(currentSlide.style).startsWith('custom:')) {
+        setSelectedVideoStyle('custom');
+        setCustomVideoStyle(String(currentSlide.style).slice('custom:'.length));
+      } else {
+        setSelectedVideoStyle(currentSlide.style);
+      }
     }
     if (currentSlide.aspect && ['landscape', 'portrait'].includes(currentSlide.aspect)) {
-      setSelectedVideoAspect(currentSlide.aspect);
+      setSelectedVideoAspect(currentSlide.aspect as 'landscape' | 'portrait');
     }
     if (currentSlide.image_provider && ['auto', 'lens', 'local', 'fal'].includes(currentSlide.image_provider)) {
-      setSelectedImageProvider(currentSlide.image_provider);
+      setSelectedImageProvider(currentSlide.image_provider as 'auto' | 'lens' | 'local' | 'fal');
     }
     if (currentSlide.image_model && ['flux-schnell', 'flux-dev', 'nano-banana'].includes(currentSlide.image_model)) {
-      setSelectedFalModel(currentSlide.image_model);
+      setSelectedFalModel(currentSlide.image_model as 'flux-schnell' | 'flux-dev' | 'nano-banana');
     }
     if (currentSlide.image_steps) {
       setSelectedImageSteps(String(currentSlide.image_steps));
@@ -438,7 +452,8 @@ const StudioSidebar = ({
           notebook_id: notebookId,
           index: currentSlideIndex,
           description: editedSlideDescription,
-          style: selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          style: selectedVideoStyle === 'custom' ? `custom:${customVideoStyle.trim()}` : selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          custom_style_prompt: selectedVideoStyle === 'custom' ? customVideoStyle.trim() : '',
           aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
           image_steps: Number(selectedImageSteps),
           image_provider: selectedImageProvider,
@@ -533,7 +548,8 @@ const StudioSidebar = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           notebook_id: notebookId,
-          style: selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          style: selectedVideoStyle === 'custom' ? `custom:${customVideoStyle.trim()}` : selectedVideoStyle || notebook?.video_overview_style || 'illustration',
+          custom_style_prompt: selectedVideoStyle === 'custom' ? customVideoStyle.trim() : '',
           aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
           interval_seconds: Number(selectedVideoInterval || notebook?.video_overview_interval_seconds || 30),
           slides: videoSlides,
@@ -614,6 +630,18 @@ const StudioSidebar = ({
     { value: '12', label: '12 min' },
   ];
 
+  const getVoiceLabel = (voice?: string | null) => {
+    if (!voice) return null;
+    return voiceOptions.find(option => option.value === voice)?.label || voice;
+  };
+
+  const getAudioHistoryLabel = (entry: AudioHistoryEntry) => {
+    const voice1 = getVoiceLabel(entry.speaker_1_voice || entry.voice);
+    const voice2 = entry.speaker_mode === 'two' ? getVoiceLabel(entry.speaker_2_voice) : null;
+    const voices = voice2 && voice2 !== voice1 ? `${voice1 || 'Voix 1'} + ${voice2}` : voice1 || 'Voix inconnue';
+    return `${voices}${entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}`;
+  };
+
   const textModelOptions = [
     { value: 'qwythos:9b-q4', label: 'Qwythos 9B — défaut' },
     { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
@@ -631,6 +659,7 @@ const StudioSidebar = ({
     { value: 'noir', label: 'Roman graphique noir' },
     { value: 'watercolor', label: 'Aquarelle' },
     { value: 'minimal', label: 'Minimaliste' },
+    { value: 'custom', label: 'Style custom' },
   ];
 
   const videoAspectOptions = [
@@ -727,6 +756,7 @@ const StudioSidebar = ({
       generateVideoOverview({
         notebookId,
         style: selectedVideoStyle,
+        customStylePrompt: selectedVideoStyle === 'custom' ? customVideoStyle.trim() : undefined,
         aspect: selectedVideoAspect,
         intervalSeconds: Number(selectedVideoInterval),
         imageSteps: Number(selectedImageSteps),
@@ -761,6 +791,42 @@ const StudioSidebar = ({
       });
     }
     setAudioError(false);
+  };
+
+  const handleDeleteSelectedAudio = async () => {
+    if (!notebookId || !notebook || !selectedAudioHistory) return;
+    const remainingHistory = audioHistory.filter(entry => entry.id !== selectedAudioHistory.id);
+    const nextSelected = remainingHistory[remainingHistory.length - 1] || null;
+    const updatedHistory = remainingHistory.map(entry => ({
+      ...entry,
+      selected: Boolean(nextSelected && entry.id === nextSelected.id),
+    }));
+    const patch: Record<string, unknown> = {
+      audio_overview_history: updatedHistory,
+      audio_overview_url: nextSelected?.audio_url || null,
+      audio_url_expires_at: nextSelected?.audio_url_expires_at || null,
+      audio_overview_generation_status: nextSelected ? (nextSelected.status || 'completed') : null,
+    };
+    if (nextSelected?.attached_video?.video_url) {
+      patch.video_overview_url = nextSelected.attached_video.video_url;
+      patch.video_url_expires_at = nextSelected.attached_video.video_url_expires_at || null;
+      patch.video_overview_preview_url = nextSelected.attached_video.preview_url || null;
+      patch.video_overview_style = nextSelected.attached_video.style || null;
+      patch.video_overview_aspect = nextSelected.attached_video.aspect || null;
+      patch.video_overview_interval_seconds = nextSelected.attached_video.interval_seconds || null;
+      patch.video_overview_generation_status = 'completed';
+      if (Array.isArray(nextSelected.attached_video.slides)) {
+        patch.video_overview_slides = nextSelected.attached_video.slides;
+      }
+    }
+    const { error } = await supabase.from('notebooks').update(patch).eq('id', notebookId);
+    if (error) {
+      console.error('Audio history deletion failed', error);
+      alert('Impossible de supprimer cet audio de l’historique.');
+      return;
+    }
+    setAudioError(false);
+    await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
   };
 
   const handleUrlRefresh = (notebookId: string) => {
@@ -802,8 +868,9 @@ const StudioSidebar = ({
 
   const handleSelectSlideVariant = async (kind: 'image' | 'motion', variantId: string) => {
     if (!notebookId || !currentSlide) return;
+    const targetIndex = currentSlideIndex;
     const updatedSlides = videoSlides.map((slide, index) => {
-      if (index !== currentSlideIndex) return slide;
+      if (index !== targetIndex) return slide;
       const imageVariants = slide.image_variants.map(variant => ({ ...variant, selected: kind === 'image' ? variant.id === variantId : variant.selected }));
       const motionVariants = slide.motion_variants.map(variant => ({ ...variant, selected: kind === 'motion' ? variant.id === variantId : variant.selected }));
       const selectedImage = imageVariants.find(variant => variant.selected) || imageVariants[0] || null;
@@ -829,7 +896,8 @@ const StudioSidebar = ({
         motion_video_path: selectedMotion?.motion_video_path || '',
       };
     });
-    const selectedSlide = updatedSlides[currentSlideIndex];
+    const selectedSlide = updatedSlides[targetIndex];
+    setOptimisticVideoSlides(updatedSlides);
     const { error } = await supabase
       .from('notebooks')
       .update({
@@ -838,6 +906,7 @@ const StudioSidebar = ({
       } as any)
       .eq('id', notebookId);
     if (error) {
+      setOptimisticVideoSlides(null);
       console.error('Slide variant selection failed', error);
       alert('Impossible de sélectionner cette variante.');
       return;
@@ -934,9 +1003,9 @@ const StudioSidebar = ({
       </div>
 
       <ScrollArea className="flex-1">
-        <div className="p-3">
+        <div className="p-2 sm:p-3">
           {/* Résumé audio */}
-          <Card className="p-2 mb-3 border border-gray-200">
+          <Card className="p-1.5 sm:p-2 mb-2 sm:mb-3 border border-gray-200">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-medium text-gray-900">Narration</h3>
             {audioHistory.length > 0 && <span className="text-[11px] text-gray-500">{audioHistory.length} audio{audioHistory.length > 1 ? 's' : ''}</span>}
@@ -951,9 +1020,10 @@ const StudioSidebar = ({
               onRetry={handleAudioRéessayer} 
               onDeleted={handleAudioDeleted}
               onUrlRefresh={handleUrlRefresh}
+              onDelete={handleDeleteSelectedAudio}
             />}
-            <Card className="p-2 border border-gray-200 mt-2">
-              <div className="flex items-center justify-between gap-2 mb-2">
+            <Card className="p-1.5 sm:p-2 border border-gray-200 mt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
                 <div className="min-w-0">
                   <h4 className="text-sm font-medium text-gray-900">Créer un nouvel audio</h4>
                   <p className="text-[11px] text-gray-500 truncate">Voix, durée et modèle du script</p>
@@ -979,7 +1049,7 @@ const StudioSidebar = ({
                 </Button>
               </div>}
 
-              <div className="grid grid-cols-3 gap-2 mb-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 mb-2">
                 <div className="space-y-1">
                   <Label htmlFor="audio-speaker-mode" className="text-[11px] font-medium text-gray-700">Locuteurs</Label>
                   <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
@@ -1016,7 +1086,7 @@ const StudioSidebar = ({
                 </div>
               </div>
 
-              <div className={`grid gap-2 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <div className={`grid gap-1.5 sm:gap-2 ${speakerMode === 'two' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
                 <div className="space-y-1">
                   <Label htmlFor="audio-voice-1-select" className="text-[11px] font-medium text-gray-700">{speakerMode === 'two' ? 'Voix 1' : 'Voix'}</Label>
                   <div className="flex gap-1.5">
@@ -1053,17 +1123,16 @@ const StudioSidebar = ({
               </div>
             </Card>
 
-            {audioHistory.length > 0 && <div className="mt-2 rounded-md border border-gray-200 bg-white p-2 space-y-1">
+            {audioHistory.length > 0 && <div className="mt-2 rounded-md border border-gray-200 bg-white p-1.5 sm:p-2 space-y-1">
               <div className="flex items-center justify-between">
                 <p className="text-[11px] font-medium text-gray-700">Historique audio</p>
                 <span className="text-[10px] text-gray-500">{audioHistory.length} version{audioHistory.length > 1 ? 's' : ''}</span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {audioHistory.slice().reverse().map((entry, index) => <button key={entry.id} type="button" className={`min-w-0 rounded border px-2 py-1 text-left text-[11px] ${entry.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50 hover:border-slate-400'}`} onClick={() => handleSelectAudioHistory(entry.id)} disabled={entry.selected}>
                   <span className="block truncate font-medium text-gray-800">{entry.selected ? '✓ ' : ''}Audio #{audioHistory.length - index} · {formatDateTime(entry.created_at)}</span>
                   <span className="block truncate text-[10px] text-gray-500">
-                    {entry.speaker_mode === 'two' ? `${entry.speaker_1_voice || 'voix 1'} + ${entry.speaker_2_voice || 'voix 2'}` : entry.voice || entry.speaker_1_voice || 'voix'}
-                    {entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}
+                    {getAudioHistoryLabel(entry)}
                     {entry.attached_video?.video_url ? ' · vidéo' : ''}
                   </span>
                 </button>)}
@@ -1171,6 +1240,13 @@ const StudioSidebar = ({
                       {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                  {selectedVideoStyle === 'custom' && <input
+                    value={customVideoStyle}
+                    onChange={(event) => setCustomVideoStyle(event.target.value)}
+                    placeholder="Calligraphy chinoises…"
+                    disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}
+                    className="h-8 w-full rounded-md border border-gray-200 bg-white px-2 text-xs text-gray-800"
+                  />}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-aspect-select" className="text-xs font-medium text-gray-700">Format image</Label>
@@ -1236,7 +1312,7 @@ const StudioSidebar = ({
               className={`w-full rounded-md bg-black ${notebook.video_overview_aspect === 'portrait' ? 'max-h-[420px]' : ''}`}
             />
             <p className="text-xs text-gray-600">
-              Style : {videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
+              Style : {customStyleForDisplay || videoStyleOptions.find(option => option.value === notebook.video_overview_style)?.label || 'Illustration'} · Format : {videoAspectOptions.find(option => option.value === notebook.video_overview_aspect)?.label || 'Paysage 16:9'}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <Button size="sm" variant="outline" onClick={handleRemixVideo} disabled={!canRemixVideo || isRemixingVideo || isGeneratingVideo || currentVideoStatus === 'generating'} className="w-full">
@@ -1328,6 +1404,13 @@ const StudioSidebar = ({
                     {videoStyleOptions.map(style => <SelectItem key={style.value} value={style.value}>{style.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                {selectedVideoStyle === 'custom' && <input
+                  value={customVideoStyle}
+                  onChange={(event) => setCustomVideoStyle(event.target.value)}
+                  placeholder="Calligraphy chinoises…"
+                  disabled={videoSettingsLocked}
+                  className="h-8 w-full rounded-md border border-gray-200 bg-white px-2 text-xs text-gray-800"
+                />}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

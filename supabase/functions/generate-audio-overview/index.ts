@@ -97,12 +97,25 @@ serve(async (req) => {
       )
     }
 
-    // Update notebook status to indicate audio generation has started
+    // Update notebook status to indicate audio generation has started.
+    // n8n writes the final audio_overview_url directly to notebooks, so keep
+    // the selected voice/duration here for the DB trigger that creates history.
+    const pendingAudioOverview = {
+      voice: selectedVoice1,
+      speaker_mode: selectedSpeakerMode,
+      speaker_1_voice: selectedVoice1,
+      speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
+      text_model: selectedTextModel,
+      duration_minutes: selectedDurationMinutes,
+      requested_at: new Date().toISOString(),
+    }
+
     const { error: updateError } = await supabase
       .from('notebooks')
       .update({
-        audio_overview_generation_status: 'generating'
-      })
+        audio_overview_generation_status: 'generating',
+        audio_overview_pending: pendingAudioOverview,
+      } as any)
       .eq('id', notebookId)
 
     if (updateError) {

@@ -15,6 +15,7 @@ interface AudioPlayerProps {
   onDeleted?: () => void;
   onRetry?: () => void;
   onUrlRefresh?: (notebookId: string) => void;
+  onDelete?: () => Promise<void> | void;
 }
 
 const AudioPlayer = ({ 
@@ -25,7 +26,8 @@ const AudioPlayer = ({
   onError,
   onDeleted,
   onRetry,
-  onUrlRefresh
+  onUrlRefresh,
+  onDelete
 }: AudioPlayerProps) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -237,8 +239,14 @@ const AudioPlayer = ({
     }
 
     setIsDeleting(true);
-    
+
     try {
+      if (onDelete) {
+        await onDelete();
+        onDeleted?.();
+        return;
+      }
+
       const { supabase } = await import('@/integrations/supabase/client');
       
       // First, try to remove all files in the notebook folder from storage
@@ -287,12 +295,7 @@ const AudioPlayer = ({
         throw error;
       }
 
-      toast({
-        title: "Audio Deleted",
-        description: "The audio overview and associated files have been successfully deleted.",
-      });
-
-      // Call the onDeleted callback to update parent component
+      // Keep notification noise low; parent refresh updates the UI.
       onDeleted?.();
 
     } catch (error) {
@@ -311,7 +314,7 @@ const AudioPlayer = ({
     <Card className="p-2 space-y-2">
       <audio ref={audioRef} src={audioUrl} preload="metadata" />
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2">
         <Button
           variant="default"
           size="sm"
@@ -328,10 +331,10 @@ const AudioPlayer = ({
           )}
         </Button>
 
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className="min-w-[140px] flex-1 space-y-1">
           <div className="flex items-center justify-between gap-2">
             <h4 className="truncate text-sm font-medium text-gray-900">{title}</h4>
-            <div className="shrink-0 text-[11px] text-gray-500">{formatTime(currentTime)} / {formatTime(duration)}</div>
+            <div className="hidden sm:block shrink-0 text-[11px] text-gray-500">{formatTime(currentTime)} / {formatTime(duration)}</div>
           </div>
           <Slider
             value={[currentTime]}

@@ -15,6 +15,7 @@ const allowedStyles = new Set([
   'noir',
   'watercolor',
   'minimal',
+  'custom',
 ])
 
 const allowedAspects = new Set(['landscape', 'portrait'])
@@ -57,6 +58,8 @@ serve(async (req) => {
     const body = await req.json()
     const notebookId = body.notebookId
     const style = allowedStyles.has(body.style) ? body.style : 'illustration'
+    const customStylePrompt = typeof body.customStylePrompt === 'string' ? body.customStylePrompt.trim().slice(0, 300) : ''
+    const serviceStyle = style === 'custom' && customStylePrompt ? `custom:${customStylePrompt}` : style
     const aspect = allowedAspects.has(body.aspect) ? body.aspect : 'landscape'
     const parsedInterval = Number(body.intervalSeconds)
     const intervalSeconds = allowedIntervals.has(parsedInterval) ? parsedInterval : 30
@@ -110,6 +113,7 @@ serve(async (req) => {
       .update({
         video_overview_generation_status: 'generating',
         video_overview_style: style,
+        video_overview_custom_style: style === 'custom' ? customStylePrompt : null,
         video_overview_aspect: aspect,
         video_overview_interval_seconds: intervalSeconds,
       })
@@ -138,7 +142,8 @@ serve(async (req) => {
 
         console.log('Starting illustrated video generation:', {
           notebookId,
-          style,
+          style: serviceStyle,
+          custom_style_prompt: customStylePrompt,
           aspect,
           intervalSeconds,
           imageSteps,

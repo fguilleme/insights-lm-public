@@ -171,9 +171,9 @@ def strip_known_style_hints(description: str) -> str:
     return result.strip(" ,")
 
 
-def styled_slide_description(description: str, style: str, aspect: str) -> str:
+def styled_slide_description(description: str, style: str, aspect: str, custom_style_prompt: str = "") -> str:
     """Store a human-visible description that reflects the selected style and format."""
-    return build_style_prompt(description, style, aspect)
+    return build_style_prompt(description, style, aspect, custom_style_prompt=custom_style_prompt)
 
 
 STYLE_PRESETS = {
@@ -239,8 +239,136 @@ STYLE_PROMPT_BOOSTS = {
 }
 
 
-def _style_boost(style: str) -> str:
+def _style_boost(style: str, custom_style_prompt: str = "") -> str:
+    if _is_custom_style(style):
+        return _enrich_custom_style_profile(style, custom_style_prompt)
     return STYLE_PROMPT_BOOSTS.get(style, STYLE_PROMPT_BOOSTS["illustration"])
+
+
+CUSTOM_STYLE_PREFIX = "custom:"
+CUSTOM_STYLE_CACHE: dict[str, str] = {}
+
+
+def _is_custom_style(style: str) -> bool:
+    normalized = str(style or "").strip().lower()
+    return normalized == "custom" or normalized.startswith(CUSTOM_STYLE_PREFIX)
+
+
+def _custom_style_text(style: str) -> str:
+    raw = str(style or "").strip()
+    if raw.lower().startswith(CUSTOM_STYLE_PREFIX):
+        raw = raw[len(CUSTOM_STYLE_PREFIX):]
+    elif raw.lower() == "custom":
+        raw = ""
+    raw = re.sub(r"\s+", " ", raw).strip(" ,;:.\n\t")
+    return raw[:300]
+
+
+def _normalize_custom_style_prompt(value: Any) -> str:
+    raw = str(value or "").strip()
+    if raw.lower().startswith(CUSTOM_STYLE_PREFIX):
+        raw = raw[len(CUSTOM_STYLE_PREFIX):]
+    raw = re.sub(r"\s+", " ", raw).strip(" ,;:.\n\t")
+    return raw[:300]
+
+
+def _fallback_custom_style_profile(user_style: str) -> str:
+    text = _normalize_custom_style_prompt(user_style) or "custom editorial illustration"
+    lower = text.lower()
+    if "calligraph" in lower or "chino" in lower or "china" in lower or "chinese" in lower:
+        return (
+            "STYLE PROFILE — custom Chinese calligraphic ink illustration. "
+            "medium: Chinese brush calligraphy and ink-wash painting on xuan rice paper, hand-brushed expressive strokes. "
+            "palette: deep black ink, warm ivory paper, diluted gray ink washes, one restrained cinnabar red seal accent. "
+            "line/camera: sweeping brushstroke lines, dry-brush texture, varied ink pressure, calm documentary framing. "
+            "composition: asymmetrical balance, generous empty space, scroll-painting rhythm, subject shaped by ink gesture. "
+            "lighting: soft paper luminance, subtle ink bleed, tactile fiber texture. "
+            "positive anchors: Chinese ink painting, calligraphic brushwork, xuan paper, sumi-e restraint, red seal accent, poetic negative space. "
+            "avoid: no readable Chinese characters, no typography, no neon, no photorealistic rendering, no manga, no western comic inks. "
+            "cross-style negatives: do not drift into watercolor postcard, comics, photorealism, or flat vector design"
+        )
+    return (
+        f"STYLE PROFILE — custom style requested by user: {text}. "
+        f"medium: translate '{text}' into a coherent visual art medium, not a literal caption. "
+        "palette: choose a tight palette that strongly supports the requested style. "
+        "line/camera: use distinctive mark-making, camera distance, and framing consistent with the requested style. "
+        "composition: maintain a clear subject hierarchy and repeatable style identity across slides. "
+        "lighting: choose lighting and texture that reinforce the style. "
+        f"positive anchors: {text}, cohesive art direction, consistent visual language, strong material texture. "
+        "avoid: no readable text, no typography, no labels, no generic default illustration, no mixed unrelated styles. "
+        "cross-style negatives: do not drift into photorealism, comics, manga, watercolor, noir, or flat vector unless explicitly requested"
+    )
+
+
+def _resolve_custom_style_prompt(style: str, custom_style_prompt: str = "") -> str:
+    prompt = _normalize_custom_style_prompt(custom_style_prompt)
+    if prompt:
+        return prompt
+    raw = str(style or "").strip()
+    if raw.lower().startswith(CUSTOM_STYLE_PREFIX):
+        return _normalize_custom_style_prompt(raw[len(CUSTOM_STYLE_PREFIX):])
+    return ""
+
+
+def _enrich_custom_style_profile(style: str, custom_style_prompt: str = "") -> str:
+    user_style = _resolve_custom_style_prompt(style, custom_style_prompt)
+    if not user_style:
+        return _style_profile_block("illustration")
+    cache_key = user_style.lower()
+    if cache_key in CUSTOM_STYLE_CACHE:
+        return CUSTOM_STYLE_CACHE[cache_key]
+
+    fallback = _fallback_custom_style_profile(user_style)
+    if os.environ.get("VIDEO_CUSTOM_STYLE_LLM", "1").lower() in {"0", "false", "no"}:
+        CUSTOM_STYLE_CACHE[cache_key] = fallback
+        return fallback
+
+    ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+    ollama_model = os.environ.get("VIDEO_VISUAL_MODEL") or os.environ.get("OLLAMA_VISUAL_MODEL") or os.environ.get("OLLAMA_MODEL", "qwythos:9b-q4")
+    system_msg = (
+        "You are a strict art director. Convert a short user style phrase into ONE English style profile for image generation. "
+        "Do not describe a scene. Do not include story content. Do not include readable text to render. "
+        "Return one compact paragraph with exactly these fields in order: medium, palette, line/camera, composition, lighting, positive anchors, avoid, cross-style negatives. "
+        "If the user asks for calligraphy, ink, Chinese, Japanese, Arabic, or manuscript styles, explicitly say no readable characters/letters/typography unless typography is the actual subject."
+    )
+    prompt = f"User style phrase: {user_style}\nStyle profile paragraph:"
+    payload = json.dumps({
+        "model": ollama_model,
+        "system": system_msg,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"num_predict": 260, "temperature": 0.25},
+    }).encode()
+    try:
+        req = urllib.request.Request(f"{ollama_url}/api/generate", data=payload, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=int(os.environ.get("VIDEO_CUSTOM_STYLE_TIMEOUT", "45"))) as resp:
+            enriched = json.loads(resp.read().decode()).get("response", "")
+        enriched = re.sub(r"\s+", " ", str(enriched)).strip().strip('"')[:1400]
+        required = ["medium", "palette", "composition", "avoid"]
+        if len(enriched) < 120 or any(token not in enriched.lower() for token in required):
+            raise ValueError("custom style profile missing required fields")
+        profile = f"STYLE PROFILE — custom style '{user_style}'. {enriched}"
+        logging.info("Custom style enriched via LLM: %s -> %s", user_style, profile[:500])
+    except Exception as e:
+        logging.warning("custom style LLM enrichment failed for %r: %s", user_style, e)
+        profile = fallback
+    CUSTOM_STYLE_CACHE[cache_key] = profile
+    return profile
+
+
+def _base_style_key(style: str) -> str:
+    return "illustration" if _is_custom_style(style) else str(style or "illustration")
+
+
+def _storage_style(style: str) -> str:
+    return "custom" if _is_custom_style(style) else str(style or "illustration")
+
+
+def _storage_custom_style(style: str, custom_style_prompt: str = "") -> str | None:
+    if _is_custom_style(style):
+        prompt = _resolve_custom_style_prompt(style, custom_style_prompt)
+        return prompt or None
+    return None
 
 
 STYLE_PROFILES = {
@@ -336,10 +464,12 @@ STYLE_PROFILES = {
 
 
 def _style_profile(style: str) -> dict[str, str]:
-    return STYLE_PROFILES.get(style, STYLE_PROFILES["illustration"])
+    return STYLE_PROFILES.get(_base_style_key(style), STYLE_PROFILES["illustration"])
 
 
-def _style_profile_block(style: str) -> str:
+def _style_profile_block(style: str, custom_style_prompt: str = "") -> str:
+    if _is_custom_style(style):
+        return _enrich_custom_style_profile(style, custom_style_prompt)
     profile = _style_profile(style)
     return (
         f"STYLE PROFILE — {profile['label']}. "
@@ -354,7 +484,7 @@ def _style_profile_block(style: str) -> str:
     )
 
 
-def _style_profile_prompt(scene_prompt: str, style: str, aspect: str, title: str = "") -> str:
+def _style_profile_prompt(scene_prompt: str, style: str, aspect: str, title: str = "", custom_style_prompt: str = "") -> str:
     scene = strip_known_style_hints(scene_prompt)
     scene = re.sub(r"\s+", " ", str(scene or "")).strip(" ,")
     if len(scene) < 24:
@@ -363,7 +493,7 @@ def _style_profile_prompt(scene_prompt: str, style: str, aspect: str, title: str
     title_hint = re.sub(r"\s+", " ", str(title or "")).strip()[:100]
     title_clause = f"topic: {title_hint}, " if title_hint else ""
     return (
-        f"{_style_profile_block(style)}; {_format_hint(aspect)}, {title_clause}scene: {scene}; "
+        f"{_style_profile_block(style, custom_style_prompt)}; {_format_hint(aspect)}, {title_clause}scene: {scene}; "
         "single clear frame, preserve the scene facts, no readable text, no captions, no subtitles, "
         "no labels, no signs, no watermark, no logos, no diagrams"
     ).strip(" ,")
@@ -373,9 +503,9 @@ def _format_hint(aspect: str) -> str:
     return "portrait 9:16 vertical composition" if aspect == "portrait" else "landscape 16:9 widescreen composition"
 
 
-def build_style_prompt(scene_prompt: str, style: str, aspect: str, title: str = "") -> str:
+def build_style_prompt(scene_prompt: str, style: str, aspect: str, title: str = "", custom_style_prompt: str = "") -> str:
     """Build the final image prompt with a strong style lock and scene-specific content."""
-    return _style_profile_prompt(scene_prompt, style, aspect, title)
+    return _style_profile_prompt(scene_prompt, style, aspect, title, custom_style_prompt)
 
 # ---------------------------------------------------------------------------
 # Utilities
@@ -695,9 +825,9 @@ def align_segments_to_intervals(segments: list[dict], interval: int, total_durat
 # LLM prompt generation via Ollama
 # ---------------------------------------------------------------------------
 
-def _sanitize_image_prompt(prompt: str, style: str, aspect: str, title: str) -> str:
+def _sanitize_image_prompt(prompt: str, style: str, aspect: str, title: str, custom_style_prompt: str = "") -> str:
     """Keep image prompts visual, English-oriented, and hostile to rendered text."""
-    return build_style_prompt(prompt, style, aspect, title)
+    return build_style_prompt(prompt, style, aspect, title, custom_style_prompt)
 
 
 def _generate_english_visual_descriptions(
@@ -779,9 +909,9 @@ def _generate_english_visual_descriptions(
     return descriptions
 
 
-def generate_fast_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
+def generate_fast_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", custom_style_prompt: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
     """Generate English visual prompts; never feed raw narration text to the image model."""
-    preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
+    preset = STYLE_PRESETS.get(_base_style_key(style), STYLE_PRESETS["illustration"])
     title_hint = re.sub(r"\s+", " ", title[:100] or "documentary scene").strip()
     descriptions = _generate_english_visual_descriptions(segments, title_hint, source_text, progress_cb=progress_cb, cancel_cb=cancel_cb)
     if not descriptions:
@@ -790,13 +920,13 @@ def generate_fast_image_prompts(segments: list[dict], style: str, aspect: str, t
             f"a symbolic documentary scene about {title_hint}, with researchers, decision makers, archival objects, dramatic light, and a clear visual metaphor for change and consequences"
             for _ in segments
         ]
-    return [_sanitize_image_prompt(desc, style, aspect, title_hint) for desc in descriptions]
+    return [_sanitize_image_prompt(desc, style, aspect, title_hint, custom_style_prompt) for desc in descriptions]
 
 
-def generate_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
+def generate_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", custom_style_prompt: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
     """Ask Ollama LLM to generate an image prompt for each segment unless VIDEO_FAST_PROMPTS is enabled."""
     if os.environ.get("VIDEO_FAST_PROMPTS", "1").lower() not in {"0", "false", "no"}:
-        return generate_fast_image_prompts(segments, style, aspect, title, source_text, progress_cb=progress_cb, cancel_cb=cancel_cb)
+        return generate_fast_image_prompts(segments, style, aspect, title, source_text, custom_style_prompt=custom_style_prompt, progress_cb=progress_cb, cancel_cb=cancel_cb)
 
     ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     ollama_model = os.environ.get("OLLAMA_MODEL", "qwythos:9b-q4")
@@ -823,7 +953,7 @@ def generate_image_prompts(segments: list[dict], style: str, aspect: str, title:
             "You are an art director creating image prompts for an illustrated video about: "
             f"{title}. "
             "For each numbered text segment, generate ONE detailed image prompt in English. "
-            f"The overall style is locked to: {_style_profile_block(style)}. "
+            f"The overall style is locked to: {_style_profile_block(style, custom_style_prompt)}. "
             "Stay strictly inside this profile and do not blend in other visual styles. "
             "\n\n"
             "MANDATORY RULES:\n"
@@ -871,6 +1001,7 @@ def generate_image_prompts(segments: list[dict], style: str, aspect: str, title:
                     style,
                     aspect,
                     title,
+                    custom_style_prompt,
                 ))
             continue
 
@@ -893,8 +1024,9 @@ def generate_image_prompts(segments: list[dict], style: str, aspect: str, title:
                             style,
                             aspect,
                             title,
+                            custom_style_prompt,
                         ))
-                    prompts.append(_sanitize_image_prompt(prompt_text, style, aspect, title))
+                    prompts.append(_sanitize_image_prompt(prompt_text, style, aspect, title, custom_style_prompt))
 
         # Fill any missing prompts in this batch
         while len(prompts) < batch_start + len(batch):
@@ -904,6 +1036,7 @@ def generate_image_prompts(segments: list[dict], style: str, aspect: str, title:
                 style,
                 aspect,
                 title,
+                custom_style_prompt,
             ))
 
     return prompts[:len(segments)]
