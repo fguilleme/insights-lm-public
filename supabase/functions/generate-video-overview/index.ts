@@ -67,6 +67,7 @@ serve(async (req) => {
     const slideAnimationMode = allowedSlideAnimationModes.has(body.slideAnimationMode) ? body.slideAnimationMode : 'still'
     const audioSource = body.audioSource === 'upload' ? 'upload' : 'generated'
     const importedAudioPath = typeof body.audioPath === 'string' ? body.audioPath : ''
+    const sourceAudioHistoryId = typeof body.audioHistoryId === 'string' ? body.audioHistoryId : ''
 
     if (!notebookId) {
       return new Response(JSON.stringify({ error: 'Notebook ID is required' }), {
@@ -169,6 +170,7 @@ serve(async (req) => {
             slide_animation_mode: slideAnimationMode,
             audio_source: audioSource,
             audio_path: audioSource === 'upload' ? importedAudioPath : '',
+            audio_history_id: sourceAudioHistoryId,
           }),
         })
 

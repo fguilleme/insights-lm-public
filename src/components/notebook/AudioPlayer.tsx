@@ -308,37 +308,62 @@ const AudioPlayer = ({
   };
 
   return (
-    <Card className="p-4 space-y-4">
+    <Card className="p-2 space-y-2">
       <audio ref={audioRef} src={audioUrl} preload="metadata" />
-      
-      <div className="flex items-center justify-between">
-        <div className="flex-1">
-          <h4 className="font-medium text-gray-900">{title}</h4>
+
+      <div className="flex items-center gap-2">
+        <Button
+          variant="default"
+          size="sm"
+          onClick={togglePlayPause}
+          disabled={loading || !!audioError}
+          className="h-8 w-9 shrink-0 px-0"
+        >
+          {loading ? (
+            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
+          ) : isPlaying ? (
+            <Pause className="h-4 w-4" />
+          ) : (
+            <Play className="h-4 w-4" />
+          )}
+        </Button>
+
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="truncate text-sm font-medium text-gray-900">{title}</h4>
+            <div className="shrink-0 text-[11px] text-gray-500">{formatTime(currentTime)} / {formatTime(duration)}</div>
+          </div>
+          <Slider
+            value={[currentTime]}
+            max={duration || 100}
+            step={1}
+            onValueChange={handleSeek}
+            className="w-full"
+            disabled={loading || !!audioError}
+          />
         </div>
+
+        <Button variant="ghost" size="sm" onClick={restart} disabled={loading || !!audioError} className="h-8 w-8 shrink-0 px-0">
+          <RotateCcw className="h-4 w-4" />
+        </Button>
+
+        <div className="hidden sm:flex items-center gap-1 w-20 shrink-0">
+          <Volume2 className="h-4 w-4 text-gray-500" />
+          <Slider value={[volume]} max={1} step={0.1} onValueChange={handleVolumeChange} className="flex-1" />
+        </div>
+
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" disabled={isDeleting}>
-              {isDeleting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <MoreVertical className="h-4 w-4" />
-              )}
+            <Button variant="ghost" size="sm" disabled={isDeleting} className="h-8 w-8 shrink-0 px-0">
+              {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreVertical className="h-4 w-4" />}
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={downloadAudio} disabled={isDownloading}>
-              {isDownloading ? (
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4 mr-2" />
-              )}
+              {isDownloading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
               {isDownloading ? 'Downloading...' : 'Download'}
             </DropdownMenuItem>
-            <DropdownMenuItem 
-              onClick={deleteAudio}
-              className="text-red-600 focus:text-red-600"
-              disabled={isDeleting}
-            >
+            <DropdownMenuItem onClick={deleteAudio} className="text-red-600 focus:text-red-600" disabled={isDeleting}>
               <Trash2 className="h-4 w-4 mr-2" />
               Delete
             </DropdownMenuItem>
@@ -346,92 +371,22 @@ const AudioPlayer = ({
         </DropdownMenu>
       </div>
 
-      {/* Auto-refresh indicator */}
       {autoRetryInProgress && (
-        <div className="flex items-center justify-between p-3 bg-blue-50 rounded-md border border-blue-200">
-          <div className="flex items-center space-x-2">
-            <Loader2 className="h-4 w-4 text-blue-600 animate-spin" />
-            <span className="text-sm text-blue-600">Refreshing audio access...</span>
-          </div>
+        <div className="flex items-center gap-2 px-2 py-1 bg-blue-50 rounded-md border border-blue-200 text-xs text-blue-600">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Refreshing audio access...
         </div>
       )}
 
-      {/* Error State */}
       {audioError && !autoRetryInProgress && (
-        <div className="flex items-center justify-between p-3 bg-red-50 rounded-md border border-red-200">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className="h-4 w-4 text-red-600" />
-            <span className="text-sm text-red-600">{audioError}</span>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onRetry || retryLoad}
-            className="text-red-600 border-red-300 hover:bg-red-50"
-          >
-            <RefreshCw className="h-4 w-4 mr-1" />
-            Retry
+        <div className="flex items-center gap-2 px-2 py-1 bg-red-50 rounded-md border border-red-200">
+          <AlertTriangle className="h-4 w-4 text-red-600" />
+          <span className="text-xs text-red-600 flex-1">{audioError}</span>
+          <Button variant="outline" size="sm" onClick={onRetry || retryLoad} className="h-7 text-red-600 border-red-300 hover:bg-red-50">
+            <RefreshCw className="h-4 w-4 mr-1" />Retry
           </Button>
         </div>
       )}
-
-      {/* Progress Bar */}
-      <div className="space-y-2">
-        <Slider
-          value={[currentTime]}
-          max={duration || 100}
-          step={1}
-          onValueChange={handleSeek}
-          className="w-full"
-          disabled={loading || !!audioError}
-        />
-        <div className="flex justify-between text-xs text-gray-500">
-          <span>{formatTime(currentTime)}</span>
-          <span>{formatTime(duration)}</span>
-        </div>
-      </div>
-
-      {/* Controls */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={restart}
-            disabled={loading || !!audioError}
-          >
-            <RotateCcw className="h-4 w-4" />
-          </Button>
-          
-          <Button
-            variant="default"
-            size="sm"
-            onClick={togglePlayPause}
-            disabled={loading || !!audioError}
-            className="w-12"
-          >
-            {loading ? (
-              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-            ) : isPlaying ? (
-              <Pause className="h-4 w-4" />
-            ) : (
-              <Play className="h-4 w-4" />
-            )}
-          </Button>
-        </div>
-
-        {/* Volume Control */}
-        <div className="flex items-center space-x-2 w-24">
-          <Volume2 className="h-4 w-4 text-gray-500" />
-          <Slider
-            value={[volume]}
-            max={1}
-            step={0.1}
-            onValueChange={handleVolumeChange}
-            className="flex-1"
-          />
-        </div>
-      </div>
     </Card>
   );
 };

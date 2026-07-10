@@ -1,4 +1,3 @@
-
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
@@ -7,14 +6,80 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
+type HistoryEntry = Record<string, unknown> & {
+  id?: string
+  selected?: boolean
+  audio_path?: string | null
+  audio_url?: string | null
+}
+
+const asArray = (value: unknown): HistoryEntry[] => Array.isArray(value) ? value as HistoryEntry[] : []
+
+const extractStoragePath = (signedUrl: string, bucket: string): string => {
+  if (!signedUrl) return ''
+  const markers = [
+    `/object/sign/${bucket}/`,
+    `/object/public/${bucket}/`,
+    `/${bucket}/`,
+  ]
+
+  for (const marker of markers) {
+    const index = signedUrl.indexOf(marker)
+    if (index >= 0) {
+      return signedUrl.slice(index + marker.length).replace(/^\/+/, '')
+    }
+  }
+
+  const fallback = signedUrl.split(`/${bucket}/`).pop()
+  return fallback ? fallback.replace(/^\/+/, '') : ''
+}
+
+const updateAudioHistory = (
+  history: HistoryEntry[],
+  currentAudioPath: string,
+  audioUrl: string,
+  expiresAtIso: string,
+) => {
+  const matchedId = history.find(entry => entry.selected || entry.audio_path === currentAudioPath || entry.audio_url === audioUrl)?.id ?? null
+  let matched = false
+
+  const updated = history.map(entry => {
+    const isMatch = Boolean(matchedId && entry.id === matchedId) || (!matchedId && entry.audio_path === currentAudioPath)
+    if (!isMatch) {
+      return { ...entry, selected: false }
+    }
+    matched = true
+    return {
+      ...entry,
+      selected: true,
+      audio_url: audioUrl,
+      audio_url_expires_at: expiresAtIso,
+      audio_path: entry.audio_path || currentAudioPath || null,
+      status: entry.status || 'completed',
+    }
+  })
+
+  if (!matched) {
+    updated.push({
+      id: crypto.randomUUID(),
+      selected: true,
+      status: 'completed',
+      audio_url: audioUrl,
+      audio_path: currentAudioPath || null,
+      audio_url_expires_at: expiresAtIso,
+      created_at: new Date().toISOString(),
+    })
+  }
+
+  return updated
+}
+
 serve(async (req) => {
-  // Handle CORS preflight requests
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
 
   try {
-    // ============ AUTHORIZATION CHECK ============
     const authHeader = req.headers.get('Authorization')
     if (!authHeader) {
       return new Response(
@@ -23,9 +88,10 @@ serve(async (req) => {
       )
     }
 
-    // Verify user identity using their JWT
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!
+
     const supabaseAuth = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
+      supabaseUrl,
       Deno.env.get('SUPABASE_ANON_KEY') ?? '',
       { global: { headers: { Authorization: authHeader } } }
     )
@@ -39,25 +105,20 @@ serve(async (req) => {
       )
     }
 
-    console.log('Authenticated user:', user.id)
-    // ============ END AUTHORIZATION CHECK ============
-
     const { notebookId } = await req.json()
 
     if (!notebookId) {
       throw new Error('Notebook ID is required')
     }
 
-    // Initialize Supabase client
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
-    // Get the current notebook and verify ownership
     const { data: notebook, error: fetchError } = await supabase
       .from('notebooks')
-      .select('audio_overview_url, user_id')
+      .select('audio_overview_url, audio_url_expires_at, audio_overview_history, user_id')
       .eq('id', notebookId)
       .single()
 
@@ -66,7 +127,6 @@ serve(async (req) => {
       throw new Error('Failed to fetch notebook')
     }
 
-    // Verify the user owns this notebook
     if (notebook.user_id !== user.id) {
       console.error('User does not own this notebook:', { userId: user.id, ownerId: notebook.user_id })
       return new Response(
@@ -79,40 +139,41 @@ serve(async (req) => {
       throw new Error('No audio overview URL found')
     }
 
-    // Extract the file path from the existing URL
-    // Assuming the URL format is similar to: .../storage/v1/object/sign/bucket/path
     const urlParts = notebook.audio_overview_url.split('/')
-    const bucketIndex = urlParts.findIndex(part => part === 'audio')
-    
+    const bucketIndex = urlParts.findIndex((part: string) => part === 'audio')
+
     if (bucketIndex === -1) {
       throw new Error('Invalid audio URL format')
     }
 
-    // Reconstruct the file path from the URL
     const filePath = urlParts.slice(bucketIndex + 1).join('/')
-
     console.log('Refreshing signed URL for path:', filePath)
 
-    // Generate a new signed URL with 24 hours expiration
     const { data: signedUrlData, error: signError } = await supabase.storage
       .from('audio')
-      .createSignedUrl(filePath, 86400) // 24 hours in seconds
+      .createSignedUrl(filePath, 86400)
 
     if (signError) {
       console.error('Error creating signed URL:', signError)
       throw new Error('Failed to create signed URL')
     }
 
-    // Calculate new expiry time (24 hours from now)
     const newExpiryTime = new Date()
     newExpiryTime.setHours(newExpiryTime.getHours() + 24)
+    const refreshedAudioHistory = updateAudioHistory(
+      asArray((notebook as any).audio_overview_history),
+      extractStoragePath(notebook.audio_overview_url, 'audio'),
+      signedUrlData.signedUrl,
+      newExpiryTime.toISOString(),
+    )
 
-    // Update the notebook with the new signed URL and expiry time
     const { error: updateError } = await supabase
       .from('notebooks')
       .update({
         audio_overview_url: signedUrlData.signedUrl,
-        audio_url_expires_at: newExpiryTime.toISOString()
+        audio_url_expires_at: newExpiryTime.toISOString(),
+        audio_overview_generation_status: 'completed',
+        audio_overview_history: refreshedAudioHistory,
       })
       .eq('id', notebookId)
 
@@ -124,7 +185,7 @@ serve(async (req) => {
     console.log('Successfully refreshed audio URL for notebook:', notebookId)
 
     return new Response(
-      JSON.stringify({ 
+      JSON.stringify({
         success: true,
         audioUrl: signedUrlData.signedUrl,
         expiresAt: newExpiryTime.toISOString()
@@ -134,11 +195,12 @@ serve(async (req) => {
       }
     )
 
-  } catch (error) {
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to refresh audio URL'
     console.error('Error in refresh-audio-url function:', error)
     return new Response(
-      JSON.stringify({ 
-        error: error.message || 'Failed to refresh audio URL'
+      JSON.stringify({
+        error: message
       }),
       {
         status: 400,

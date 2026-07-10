@@ -51,9 +51,11 @@ export type Database = {
       notebooks: {
         Row: {
           audio_overview_generation_status: string | null
+          audio_overview_history: Json | null
           audio_overview_url: string | null
           audio_url_expires_at: string | null
           video_overview_generation_status: string | null
+          video_overview_history: Json | null
           video_overview_url: string | null
           video_url_expires_at: string | null
           video_overview_style: string | null
@@ -73,9 +75,11 @@ export type Database = {
         }
         Insert: {
           audio_overview_generation_status?: string | null
+          audio_overview_history?: Json | null
           audio_overview_url?: string | null
           audio_url_expires_at?: string | null
           video_overview_generation_status?: string | null
+          video_overview_history?: Json | null
           video_overview_url?: string | null
           video_url_expires_at?: string | null
           video_overview_style?: string | null
@@ -95,9 +99,11 @@ export type Database = {
         }
         Update: {
           audio_overview_generation_status?: string | null
+          audio_overview_history?: Json | null
           audio_overview_url?: string | null
           audio_url_expires_at?: string | null
           video_overview_generation_status?: string | null
+          video_overview_history?: Json | null
           video_overview_url?: string | null
           video_url_expires_at?: string | null
           video_overview_style?: string | null

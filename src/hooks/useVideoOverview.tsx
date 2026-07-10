@@ -14,6 +14,7 @@ export interface GenerateVideoOverviewOptions {
   slideAnimationMode?: 'still' | 'loop_i2v';
   audioSource?: 'generated' | 'upload';
   importedAudioFile?: File | null;
+  audioHistoryId?: string;
 }
 
 const getAudioContentType = (file: File): string => {
@@ -95,7 +96,7 @@ export const useVideoOverview = (notebookId?: string) => {
   }, [notebookId, queryClient, toast]);
 
   const generateVideoOverview = useMutation({
-    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, imageModel, slideAnimationMode = 'still', audioSource = 'generated', importedAudioFile }: GenerateVideoOverviewOptions) => {
+    mutationFn: async ({ notebookId, style, aspect, intervalSeconds, imageSteps, imageProvider, imageModel, slideAnimationMode = 'still', audioSource = 'generated', importedAudioFile, audioHistoryId }: GenerateVideoOverviewOptions) => {
       setIsGeneratingVideo(true);
       setVideoGenerationStatus('generating');
 
@@ -132,6 +133,7 @@ export const useVideoOverview = (notebookId?: string) => {
           slideAnimationMode,
           audioSource,
           audioPath,
+          audioHistoryId,
         },
       });
 

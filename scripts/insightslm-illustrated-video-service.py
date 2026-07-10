@@ -35,6 +35,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 from pathlib import Path
@@ -1774,7 +1775,161 @@ def upload_motion_clip_to_supabase(notebook_id: str, clip_path: Path, slide_inde
         return "", ""
 
 
-def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, aspect: str, interval_seconds: int) -> str:
+def fetch_notebook_media_state(notebook_id: str) -> dict[str, Any]:
+    """Best-effort fetch of notebook media columns used for history linking."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key or notebook_id == "unknown":
+        return {}
+    select_columns = urllib.parse.quote(
+        "id,video_overview_history,video_overview_url,video_url_expires_at,video_overview_style,video_overview_aspect,video_overview_interval_seconds,video_overview_preview_url,video_overview_slides,audio_overview_history,audio_overview_url,audio_url_expires_at",
+        safe=",",
+    )
+    fetch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}&select={select_columns}"
+    req = urllib.request.Request(
+        fetch_url,
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read())
+        if isinstance(payload, list) and payload:
+            return payload[0] if isinstance(payload[0], dict) else {}
+    except Exception as e:
+        logging.debug("Notebook media fetch failed (non-critical): %s", e)
+    return {}
+
+
+def append_video_history_entry(
+    notebook_id: str,
+    public_url: str,
+    expires_at: str,
+    style: str,
+    aspect: str,
+    interval_seconds: int,
+    source_audio_history_id: str = "",
+) -> dict[str, Any]:
+    """Append a versioned video entry to notebooks.video_overview_history."""
+    notebook = fetch_notebook_media_state(notebook_id)
+    history = _coerce_history_list(notebook.get("video_overview_history"))
+    now_iso = _now_iso()
+    current_slides = _coerce_history_list(notebook.get("video_overview_slides"))
+    slide_count = len(current_slides)
+    video_history_id = uuid.uuid4().hex
+
+    updated_history = [{**entry, "selected": False} for entry in history]
+    video_entry = {
+        "id": video_history_id,
+        "created_at": now_iso,
+        "selected": True,
+        "status": "completed",
+        "video_url": public_url,
+        "video_url_expires_at": expires_at,
+        "style": style,
+        "aspect": aspect,
+        "interval_seconds": interval_seconds,
+        "slide_count": slide_count,
+        "slides": current_slides,
+        "source_audio_history_id": source_audio_history_id or None,
+        "preview_url": notebook.get("video_overview_preview_url") or None,
+    }
+    updated_history.append(video_entry)
+
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if supabase_url and service_key:
+        patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
+        patch_payload = json.dumps({"video_overview_history": updated_history}).encode()
+        req = urllib.request.Request(
+            patch_url,
+            data=patch_payload,
+            headers={
+                "Authorization": f"Bearer {service_key}",
+                "apikey": service_key,
+                "Content-Type": "application/json",
+                "Prefer": "return=minimal",
+            },
+            method="PATCH",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30):
+                pass
+        except Exception as e:
+            logging.warning("Video history update failed (non-critical): %s", e)
+    return video_entry
+
+
+def attach_video_to_audio_history_entry(
+    notebook_id: str,
+    source_audio_history_id: str,
+    video_entry: dict[str, Any],
+) -> None:
+    """Attach the latest video metadata to the matching selected audio history entry."""
+    if not source_audio_history_id:
+        return
+
+    notebook = fetch_notebook_media_state(notebook_id)
+    history = _coerce_history_list(notebook.get("audio_overview_history"))
+    if not history:
+        return
+
+    updated_history: list[dict[str, Any]] = []
+    matched = False
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") == source_audio_history_id:
+            matched = True
+            updated_history.append({
+                **entry,
+                "attached_video": {
+                    "id": video_entry.get("id"),
+                    "video_url": video_entry.get("video_url"),
+                    "video_url_expires_at": video_entry.get("video_url_expires_at"),
+                    "style": video_entry.get("style"),
+                    "aspect": video_entry.get("aspect"),
+                    "interval_seconds": video_entry.get("interval_seconds"),
+                    "slide_count": video_entry.get("slide_count"),
+                    "preview_url": video_entry.get("preview_url"),
+                    "captured_at": _now_iso(),
+                },
+            })
+        else:
+            updated_history.append(entry)
+
+    if not matched:
+        return
+
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        return
+    patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
+    patch_payload = json.dumps({"audio_overview_history": updated_history}).encode()
+    req = urllib.request.Request(
+        patch_url,
+        data=patch_payload,
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal",
+        },
+        method="PATCH",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+    except Exception as e:
+        logging.warning("Audio history attachment update failed (non-critical): %s", e)
+
+
+def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, aspect: str, interval_seconds: int, source_audio_history_id: str = "") -> str:
     """Upload generated video to Supabase Storage and update notebook record."""
     supabase_url = os.environ.get("SUPABASE_URL", "")
     service_key = os.environ.get("SERVICE_ROLE_KEY", "")
@@ -1860,6 +2015,9 @@ def upload_video_to_supabase(notebook_id: str, video_bytes: bytes, style: str, a
     except Exception as e:
         raise RuntimeError(f"Supabase notebook update error: {e}") from e
 
+    video_entry = append_video_history_entry(notebook_id, public_url, expires_at, style, aspect, interval_seconds, source_audio_history_id)
+    attach_video_to_audio_history_entry(notebook_id, source_audio_history_id, video_entry)
+
     return public_url
 
 
@@ -1895,14 +2053,109 @@ def update_progress(notebook_id: str, message: str) -> None:
         logging.debug("Progress update failed (non-critical): %s", e)
 
 
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
+def _coerce_history_list(value: Any) -> list[dict[str, Any]]:
+    return value if isinstance(value, list) else []
+
+
+def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a slide to preserve the current selection and historic variants."""
+    if not isinstance(slide, dict):
+        return slide
+
+    normalized = dict(slide)
+    normalized["index"] = int(normalized.get("index", 0) or 0)
+    slide_id = str(normalized.get("id") or f"slide-{normalized['index']:04d}")
+    normalized["id"] = slide_id
+
+    image_variants = _coerce_history_list(normalized.get("image_variants"))
+    motion_variants = _coerce_history_list(normalized.get("motion_variants"))
+
+    if not image_variants and normalized.get("image_url"):
+        image_variants = [{
+            "id": str(normalized.get("selected_image_variant_id") or f"{slide_id}-image-0001"),
+            "created_at": normalized.get("created_at") or _now_iso(),
+            "selected": True,
+            "status": normalized.get("status") or "ready",
+            "image_url": normalized.get("image_url") or "",
+            "provider": normalized.get("provider") or "",
+            "description": normalized.get("description") or "",
+            "style": normalized.get("style") or "",
+            "aspect": normalized.get("aspect") or "landscape",
+            "image_provider": normalized.get("image_provider") or "",
+            "image_model": normalized.get("image_model") or "",
+            "image_steps": normalized.get("image_steps") or None,
+        }]
+
+    if not motion_variants and normalized.get("motion_video_url"):
+        motion_variants = [{
+            "id": str(normalized.get("selected_motion_variant_id") or f"{slide_id}-motion-0001"),
+            "created_at": normalized.get("created_at") or _now_iso(),
+            "selected": True,
+            "status": normalized.get("motion_status") or "ready",
+            "motion_video_url": normalized.get("motion_video_url") or "",
+            "motion_video_path": normalized.get("motion_video_path") or "",
+            "motion_provider": normalized.get("motion_provider") or "",
+        }]
+
+    selected_image_variant_id = str(normalized.get("selected_image_variant_id") or "")
+    if not selected_image_variant_id and image_variants:
+        selected_image_variant_id = str(next((variant.get("id") for variant in image_variants if variant.get("selected")), image_variants[0].get("id") or ""))
+
+    selected_motion_variant_id = str(normalized.get("selected_motion_variant_id") or "")
+    if not selected_motion_variant_id and motion_variants:
+        selected_motion_variant_id = str(next((variant.get("id") for variant in motion_variants if variant.get("selected")), motion_variants[0].get("id") or ""))
+
+    for variant in image_variants:
+        variant["selected"] = str(variant.get("id") or "") == selected_image_variant_id
+    for variant in motion_variants:
+        variant["selected"] = str(variant.get("id") or "") == selected_motion_variant_id
+
+    selected_image = next((variant for variant in image_variants if variant.get("selected")), image_variants[0] if image_variants else None)
+    selected_motion = next((variant for variant in motion_variants if variant.get("selected")), motion_variants[0] if motion_variants else None)
+
+    normalized["image_variants"] = image_variants
+    normalized["motion_variants"] = motion_variants
+    normalized["selected_image_variant_id"] = selected_image_variant_id or None
+    normalized["selected_motion_variant_id"] = selected_motion_variant_id or None
+
+    if selected_image:
+        normalized["image_url"] = selected_image.get("image_url", "")
+        normalized["provider"] = selected_image.get("provider", normalized.get("provider", ""))
+        normalized["description"] = selected_image.get("description", normalized.get("description", ""))
+        normalized["style"] = selected_image.get("style", normalized.get("style", ""))
+        normalized["aspect"] = selected_image.get("aspect", normalized.get("aspect", "landscape"))
+        normalized["image_provider"] = selected_image.get("image_provider", normalized.get("image_provider", ""))
+        normalized["image_model"] = selected_image.get("image_model", normalized.get("image_model", ""))
+        normalized["image_steps"] = selected_image.get("image_steps", normalized.get("image_steps", None))
+        normalized["status"] = selected_image.get("status", normalized.get("status", "ready"))
+
+    if selected_motion:
+        normalized["motion_status"] = selected_motion.get("status", normalized.get("motion_status", "not_requested"))
+        normalized["motion_provider"] = selected_motion.get("motion_provider", normalized.get("motion_provider", ""))
+        normalized["motion_video_url"] = selected_motion.get("motion_video_url", normalized.get("motion_video_url", ""))
+        normalized["motion_video_path"] = selected_motion.get("motion_video_path", normalized.get("motion_video_path", ""))
+    else:
+        normalized.setdefault("motion_status", normalized.get("motion_status", "not_requested"))
+        normalized.setdefault("motion_provider", normalized.get("motion_provider", ""))
+        normalized.setdefault("motion_video_url", normalized.get("motion_video_url", ""))
+        normalized.setdefault("motion_video_path", normalized.get("motion_video_path", ""))
+
+    return normalized
+
+
 def update_video_slides(notebook_id: str, slides: list[dict[str, Any]]) -> None:
     """Persist generated slide previews/descriptions for the frontend carousel."""
     supabase_url = os.environ.get("SUPABASE_URL", "")
     service_key = os.environ.get("SERVICE_ROLE_KEY", "")
     if not supabase_url or not service_key or notebook_id == "unknown":
         return
+    normalized_slides = [_coerce_slide_variants(slide) for slide in slides if isinstance(slide, dict)]
     patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
-    payload = json.dumps({"video_overview_slides": slides}).encode()
+    payload = json.dumps({"video_overview_slides": normalized_slides}).encode()
     req = urllib.request.Request(
         patch_url,
         data=payload,
@@ -2213,7 +2466,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise_if_video_cancelled(str(notebook_id))
                 logging.info("Video generated for %s: %d bytes", notebook_id, len(blob))
                 update_progress(notebook_id, "Téléversement de la vidéo...")
-                upload_video_to_supabase(notebook_id, blob, style, aspect, interval)
+                upload_video_to_supabase(notebook_id, blob, style, aspect, interval, str(payload.get("audio_history_id") or payload.get("source_audio_history_id") or ""))
                 clear_video_cancel(str(notebook_id))
             except InterruptedError:
                 logging.info("Background video generation cancelled for %s", notebook_id)
@@ -2253,7 +2506,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise_if_video_cancelled(notebook_id)
                     logging.info("Video remixed for %s: %d bytes", notebook_id, len(blob))
                     update_progress(notebook_id, "Téléversement de la vidéo remixée...")
-                    upload_video_to_supabase(notebook_id, blob, style, aspect, interval)
+                    upload_video_to_supabase(notebook_id, blob, style, aspect, interval, str(payload.get("audio_history_id") or payload.get("source_audio_history_id") or ""))
                     clear_video_cancel(notebook_id)
                 except InterruptedError:
                     logging.info("Background video remix cancelled for %s", notebook_id)
@@ -2336,7 +2589,8 @@ class Handler(BaseHTTPRequestHandler):
             if image_provider not in {"auto", "lens", "local", "fal"}:
                 image_provider = "local"
             image_model = normalize_fal_model(payload.get("image_model") or payload.get("imageModel"))
-            slides = payload.get("slides") if isinstance(payload.get("slides"), list) else []
+            raw_slides = payload.get("slides")
+            slides: list[dict[str, Any]] = [_coerce_slide_variants(slide) for slide in raw_slides] if isinstance(raw_slides, list) else []
             if not description:
                 post_error(self, 400, "description is required")
                 return
@@ -2344,8 +2598,9 @@ class Handler(BaseHTTPRequestHandler):
             image_prompt = build_style_prompt(visual_description, style, aspect)
             stored_description = image_prompt
             while len(slides) <= index:
-                slides.append({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": ""})
-            slides[index] = {**slides[index], "index": index, "description": stored_description, "status": "regenerating", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
+                slides.append(_coerce_slide_variants({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": "", "image_variants": [], "motion_variants": []}))
+            base_slide = _coerce_slide_variants(slides[index])
+            slides[index] = {**base_slide, "index": index, "description": stored_description, "status": "regenerating", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
             update_video_slides(notebook_id, slides)
 
             def _bg_regen():
@@ -2376,11 +2631,39 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             draw_panel(img_path, visual_description, style, aspect, index, max(len(slides), index + 1))
                         image_url = upload_preview_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), stored_description, "")
-                    slides[index] = {**slides[index], "image_url": image_url, "description": stored_description, "provider": provider, "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps, "status": "ready"}
+                    new_image_variant = {
+                        "id": uuid.uuid4().hex,
+                        "created_at": _now_iso(),
+                        "selected": True,
+                        "status": "ready",
+                        "image_url": image_url,
+                        "provider": provider,
+                        "description": stored_description,
+                        "style": style,
+                        "aspect": aspect,
+                        "image_provider": image_provider,
+                        "image_model": image_model,
+                        "image_steps": image_steps,
+                    }
+                    updated_images = [*base_slide.get("image_variants", []), new_image_variant]
+                    slides[index] = {
+                        **base_slide,
+                        "index": index,
+                        "description": stored_description,
+                        "provider": provider,
+                        "style": style,
+                        "aspect": aspect,
+                        "image_provider": image_provider,
+                        "image_model": image_model,
+                        "image_steps": image_steps,
+                        "image_variants": updated_images,
+                        "selected_image_variant_id": new_image_variant["id"],
+                        "status": "ready",
+                    }
                     update_video_slides(notebook_id, slides)
                 except Exception:
                     logging.exception("immediate slide regeneration failed")
-                    slides[index] = {**slides[index], "status": "regeneration_failed"}
+                    slides[index] = {**base_slide, "status": "regeneration_failed"}
                     update_video_slides(notebook_id, slides)
 
             threading.Thread(target=_bg_regen, daemon=True).start()
@@ -2388,6 +2671,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             logging.exception("slide regeneration failed")
             post_error(self, 500, str(e))
+
     def _handle_animate_slide(self) -> None:
         """Generate one optional image-to-video clip for a slide preview."""
         try:
@@ -2398,13 +2682,14 @@ class Handler(BaseHTTPRequestHandler):
             description = str(payload.get("description") or "").strip()
             aspect = str(payload.get("aspect") or "landscape")
             raw_slides = payload.get("slides")
-            slides: list[dict[str, Any]] = raw_slides if isinstance(raw_slides, list) else []
+            slides: list[dict[str, Any]] = [_coerce_slide_variants(slide) for slide in raw_slides] if isinstance(raw_slides, list) else []
             if not notebook_id or notebook_id == "unknown":
                 post_error(self, 400, "notebook_id is required")
                 return
             while len(slides) <= index:
-                slides.append({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": ""})
-            slides[index] = {**slides[index], "index": index, "motion_status": "generating"}
+                slides.append(_coerce_slide_variants({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": "", "image_variants": [], "motion_variants": []}))
+            base_slide = _coerce_slide_variants(slides[index])
+            slides[index] = {**base_slide, "index": index, "motion_status": "generating"}
             update_video_slides(notebook_id, slides)
 
             def _bg_animate():
@@ -2414,24 +2699,37 @@ class Handler(BaseHTTPRequestHandler):
                         img_path = work / f"slide_{index:04d}.jpg"
                         clip_path = work / f"slide_{index:04d}_motion.mp4"
                         download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", img_path)
-                        clip_bytes, provider = generate_image_to_video_fal(img_path, description or str(slides[index].get("description") or ""), aspect, index)
+                        clip_bytes, provider = generate_image_to_video_fal(img_path, description or str(base_slide.get("description") or ""), aspect, index)
                         if not clip_bytes:
-                            slides[index] = {**slides[index], "motion_status": "failed", "motion_provider": provider}
+                            slides[index] = {**base_slide, "motion_status": "failed", "motion_provider": provider}
                             update_video_slides(notebook_id, slides)
                             return
                         clip_path.write_bytes(clip_bytes)
                         motion_url, motion_storage_path = upload_motion_clip_to_supabase(notebook_id, clip_path, index)
+                    new_motion_variant = {
+                        "id": uuid.uuid4().hex,
+                        "created_at": _now_iso(),
+                        "selected": True,
+                        "status": "ready" if motion_url else "upload_failed",
+                        "motion_video_url": motion_url,
+                        "motion_video_path": motion_storage_path,
+                        "motion_provider": provider,
+                    }
+                    updated_motions = [*base_slide.get("motion_variants", []), new_motion_variant]
                     slides[index] = {
-                        **slides[index],
-                        "motion_status": "ready" if motion_url else "upload_failed",
+                        **base_slide,
+                        "index": index,
+                        "motion_status": new_motion_variant["status"],
                         "motion_provider": provider,
                         "motion_video_url": motion_url,
                         "motion_video_path": motion_storage_path,
+                        "motion_variants": updated_motions,
+                        "selected_motion_variant_id": new_motion_variant["id"],
                     }
                     update_video_slides(notebook_id, slides)
                 except Exception:
                     logging.exception("slide animation failed")
-                    slides[index] = {**slides[index], "motion_status": "failed"}
+                    slides[index] = {**base_slide, "motion_status": "failed"}
                     update_video_slides(notebook_id, slides)
 
             threading.Thread(target=_bg_animate, daemon=True).start()

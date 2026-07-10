@@ -1,4 +1,4 @@
-import React, { useState, useEffect, ChangeEvent } from 'react';
+import React, { useState, useEffect, useMemo, ChangeEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -12,6 +12,7 @@ import { useVideoOverview } from '@/hooks/useVideoOverview';
 import { useNotebooks } from '@/hooks/useNotebooks';
 import { useSources } from '@/hooks/useSources';
 import { useQueryClient } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
 import NoteEditor from './NoteEditor';
 import AudioPlayer from './AudioPlayer';
 import { Citation } from '@/types/message';
@@ -21,6 +22,237 @@ interface StudioSidebarProps {
   isExpanded?: boolean;
   onCitationClick?: (citation: Citation) => void;
 }
+
+type AudioHistoryEntry = {
+  id: string;
+  selected?: boolean;
+  created_at?: string;
+  status?: string;
+  audio_url?: string | null;
+  audio_url_expires_at?: string | null;
+  audio_path?: string | null;
+  voice?: string | null;
+  speaker_mode?: string | null;
+  speaker_1_voice?: string | null;
+  speaker_2_voice?: string | null;
+  speaker_1_label?: string | null;
+  speaker_2_label?: string | null;
+  text_model?: string | null;
+  duration_minutes?: number | null;
+  attached_video?: {
+    id?: string;
+    video_url?: string | null;
+    video_url_expires_at?: string | null;
+    preview_url?: string | null;
+    style?: string | null;
+    aspect?: string | null;
+    interval_seconds?: number | null;
+    slides?: any[] | null;
+    captured_at?: string | null;
+  } | null;
+};
+
+type SlideImageVariant = {
+  id: string;
+  created_at?: string;
+  selected?: boolean;
+  status?: string;
+  image_url?: string;
+  provider?: string;
+  description?: string;
+  style?: string;
+  aspect?: string;
+  image_provider?: string;
+  image_model?: string;
+  image_steps?: number | null;
+};
+
+type SlideMotionVariant = {
+  id: string;
+  created_at?: string;
+  selected?: boolean;
+  status?: string;
+  motion_video_url?: string;
+  motion_video_path?: string;
+  motion_provider?: string;
+};
+
+type VideoSlideHistory = {
+  id: string;
+  index: number;
+  status?: string;
+  description?: string;
+  text?: string;
+  provider?: string;
+  style?: string;
+  aspect?: string;
+  image_provider?: string;
+  image_model?: string;
+  image_steps?: number | null;
+  image_url?: string;
+  motion_status?: string;
+  motion_provider?: string;
+  motion_video_url?: string;
+  motion_video_path?: string;
+  selected_image_variant_id?: string | null;
+  selected_motion_variant_id?: string | null;
+  image_variants: SlideImageVariant[];
+  motion_variants: SlideMotionVariant[];
+};
+
+const toArray = <T,>(value: unknown): T[] => Array.isArray(value) ? value as T[] : [];
+
+const formatDateTime = (value?: string | null) => {
+  if (!value) return 'inconnu';
+  try {
+    return new Date(value).toLocaleString('fr-FR');
+  } catch {
+    return value;
+  }
+};
+
+const normalizeAudioHistory = (value: unknown): AudioHistoryEntry[] => {
+  const history = toArray<any>(value)
+    .filter(entry => entry && typeof entry === 'object')
+    .map((entry, index) => {
+      const id = String(entry.id || `audio-history-${index}-${crypto.randomUUID()}`);
+      return {
+        id,
+        selected: Boolean(entry.selected),
+        created_at: entry.created_at,
+        status: entry.status || 'completed',
+        audio_url: entry.audio_url || null,
+        audio_url_expires_at: entry.audio_url_expires_at || null,
+        audio_path: entry.audio_path || null,
+        voice: entry.voice || null,
+        speaker_mode: entry.speaker_mode || null,
+        speaker_1_voice: entry.speaker_1_voice || null,
+        speaker_2_voice: entry.speaker_2_voice || null,
+        speaker_1_label: entry.speaker_1_label || null,
+        speaker_2_label: entry.speaker_2_label || null,
+        text_model: entry.text_model || null,
+        duration_minutes: entry.duration_minutes || null,
+        attached_video: entry.attached_video || null,
+      } as AudioHistoryEntry;
+    });
+
+  if (history.length > 0 && !history.some(entry => entry.selected)) {
+    history[history.length - 1].selected = true;
+  }
+
+  return history;
+};
+
+const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => {
+  const base = slide && typeof slide === 'object' ? slide : {};
+  const slideId = String(base.id || `slide-${index}`);
+  const imageVariants: SlideImageVariant[] = toArray<any>(base.image_variants)
+    .map((variant, variantIndex) => ({
+      id: String(variant.id || `${slideId}-image-${variantIndex}`),
+      created_at: variant.created_at,
+      selected: Boolean(variant.selected),
+      status: variant.status || 'ready',
+      image_url: variant.image_url || '',
+      provider: variant.provider || '',
+      description: variant.description || '',
+      style: variant.style || base.style || '',
+      aspect: variant.aspect || base.aspect || 'landscape',
+      image_provider: variant.image_provider || base.image_provider || '',
+      image_model: variant.image_model || base.image_model || '',
+      image_steps: variant.image_steps ?? base.image_steps ?? null,
+    }))
+    .filter(variant => Boolean(variant.image_url));
+
+  if (!imageVariants.length && base.image_url) {
+    imageVariants.push({
+      id: String(base.selected_image_variant_id || `${slideId}-image-current`),
+      created_at: base.created_at,
+      selected: true,
+      status: base.status || 'ready',
+      image_url: base.image_url,
+      provider: base.provider || '',
+      description: base.description || '',
+      style: base.style || '',
+      aspect: base.aspect || 'landscape',
+      image_provider: base.image_provider || '',
+      image_model: base.image_model || '',
+      image_steps: base.image_steps ?? null,
+    });
+  }
+
+  const motionVariants: SlideMotionVariant[] = toArray<any>(base.motion_variants)
+    .map((variant, variantIndex) => ({
+      id: String(variant.id || `${slideId}-motion-${variantIndex}`),
+      created_at: variant.created_at,
+      selected: Boolean(variant.selected),
+      status: variant.status || 'ready',
+      motion_video_url: variant.motion_video_url || '',
+      motion_video_path: variant.motion_video_path || '',
+      motion_provider: variant.motion_provider || '',
+    }))
+    .filter(variant => Boolean(variant.motion_video_url));
+
+  if (!motionVariants.length && base.motion_video_url) {
+    motionVariants.push({
+      id: String(base.selected_motion_variant_id || `${slideId}-motion-current`),
+      created_at: base.created_at,
+      selected: true,
+      status: base.motion_status || 'ready',
+      motion_video_url: base.motion_video_url,
+      motion_video_path: base.motion_video_path || '',
+      motion_provider: base.motion_provider || '',
+    });
+  }
+
+  const selectedImageVariantId = String(base.selected_image_variant_id || imageVariants.find(variant => variant.selected)?.id || imageVariants[0]?.id || '');
+  const selectedMotionVariantId = String(base.selected_motion_variant_id || motionVariants.find(variant => variant.selected)?.id || motionVariants[0]?.id || '');
+
+  imageVariants.forEach(variant => {
+    variant.selected = variant.id === selectedImageVariantId;
+  });
+  motionVariants.forEach(variant => {
+    variant.selected = variant.id === selectedMotionVariantId;
+  });
+
+  const selectedImage = imageVariants.find(variant => variant.selected) || imageVariants[0] || null;
+  const selectedMotion = motionVariants.find(variant => variant.selected) || motionVariants[0] || null;
+
+  return {
+    id: slideId,
+    index,
+    status: base.status || selectedImage?.status || 'ready',
+    description: base.description || selectedImage?.description || '',
+    text: base.text || '',
+    provider: selectedImage?.provider || base.provider || '',
+    style: selectedImage?.style || base.style || '',
+    aspect: selectedImage?.aspect || base.aspect || 'landscape',
+    image_provider: selectedImage?.image_provider || base.image_provider || '',
+    image_model: selectedImage?.image_model || base.image_model || '',
+    image_steps: selectedImage?.image_steps ?? base.image_steps ?? null,
+    image_url: selectedImage?.image_url || base.image_url || '',
+    motion_status: selectedMotion?.status || base.motion_status || 'not_requested',
+    motion_provider: selectedMotion?.motion_provider || base.motion_provider || '',
+    motion_video_url: selectedMotion?.motion_video_url || base.motion_video_url || '',
+    motion_video_path: selectedMotion?.motion_video_path || base.motion_video_path || '',
+    selected_image_variant_id: selectedImageVariantId || null,
+    selected_motion_variant_id: selectedMotionVariantId || null,
+    image_variants: imageVariants,
+    motion_variants: motionVariants,
+  };
+};
+
+const normalizeVideoSlides = (value: unknown): VideoSlideHistory[] => toArray<any>(value)
+  .filter(entry => entry && typeof entry === 'object')
+  .map((slide, index) => normalizeSlideHistory(slide, index));
+
+const getSelectedAudioHistory = (history: AudioHistoryEntry[]) => history.find(entry => entry.selected) || history[history.length - 1] || null;
+
+const getSelectedVideoSlideVariant = (slide: VideoSlideHistory, kind: 'image' | 'motion') => {
+  if (kind === 'image') {
+    return slide.image_variants.find(variant => variant.id === slide.selected_image_variant_id) || slide.image_variants[0] || null;
+  }
+  return slide.motion_variants.find(variant => variant.id === slide.selected_motion_variant_id) || slide.motion_variants[0] || null;
+};
 
 const StudioSidebar = ({
   notebookId,
@@ -86,15 +318,46 @@ const StudioSidebar = ({
   } = useVideoOverview(notebookId);
   const queryClient = useQueryClient();
   const notebook = notebooks?.find(n => n.id === notebookId);
+  const audioHistory = useMemo(() => {
+    const history = normalizeAudioHistory((notebook as any)?.audio_overview_history);
+    if (history.length > 0 || !notebook?.audio_overview_url) return history;
+    return [{
+      id: 'legacy-current-audio',
+      selected: true,
+      created_at: notebook.updated_at || notebook.created_at,
+      status: notebook.audio_overview_generation_status || 'completed',
+      audio_url: notebook.audio_overview_url,
+      audio_url_expires_at: notebook.audio_url_expires_at,
+      audio_path: null,
+      voice: null,
+      speaker_mode: null,
+      text_model: null,
+      duration_minutes: null,
+      attached_video: (notebook as any).video_overview_url || (notebook as any).video_overview_preview_url || ((notebook as any).video_overview_slides || []).length > 0 ? {
+        id: 'legacy-current-video',
+        video_url: (notebook as any).video_overview_url || null,
+        video_url_expires_at: (notebook as any).video_url_expires_at || null,
+        preview_url: (notebook as any).video_overview_preview_url || null,
+        style: (notebook as any).video_overview_style || null,
+        aspect: (notebook as any).video_overview_aspect || null,
+        interval_seconds: (notebook as any).video_overview_interval_seconds || null,
+        slides: Array.isArray((notebook as any).video_overview_slides) ? (notebook as any).video_overview_slides : [],
+        captured_at: notebook.updated_at || notebook.created_at,
+      } : null,
+    } as AudioHistoryEntry];
+  }, [notebook]);
+  const selectedAudioHistory = getSelectedAudioHistory(audioHistory);
   const hasValidAudio = notebook?.audio_overview_url && !checkAudioExpiry(notebook.audio_url_expires_at);
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const currentStatus = generationStatus || notebook?.audio_overview_generation_status;
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
-  const videoSlides = Array.isArray((notebook as any)?.video_overview_slides) ? (notebook as any).video_overview_slides : [];
+  const videoSlides = useMemo(() => normalizeVideoSlides((notebook as any)?.video_overview_slides), [notebook]);
   const currentSlide = videoSlides[currentSlideIndex] || null;
-  const previewUrl = currentSlide?.image_url || (notebook as any)?.video_overview_preview_url;
+  const selectedImageVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'image') as SlideImageVariant | null : null;
+  const selectedMotionVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'motion') as SlideMotionVariant | null : null;
+  const previewUrl = selectedImageVariant?.image_url || currentSlide?.image_url || (notebook as any)?.video_overview_preview_url;
   const canRemixVideo = videoSlides.length > 0 && videoSlides.every((slide: any) => slide?.status === 'ready' && slide?.image_url);
   const hasVideoAssets = Boolean(hasValidVideo || previewUrl || videoSlides.length > 0);
   const videoSettingsLocked = Boolean(hasVideoAssets || isGeneratingVideo || currentVideoStatus === 'generating');
@@ -471,6 +734,7 @@ const StudioSidebar = ({
         imageModel: selectedFalModel,
         slideAnimationMode: selectedSlideAnimationMode,
         audioSource: videoAudioSource,
+        audioHistoryId: videoAudioSource === 'generated' ? selectedAudioHistory?.id || undefined : undefined,
         importedAudioFile: importedVideoAudioFile
       });
     }
@@ -501,6 +765,84 @@ const StudioSidebar = ({
 
   const handleUrlRefresh = (notebookId: string) => {
     refreshAudioUrl(notebookId);
+  };
+
+  const handleSelectAudioHistory = async (audioId: string) => {
+    if (!notebookId || !notebook) return;
+    const selected = audioHistory.find(entry => entry.id === audioId);
+    if (!selected) return;
+    const updatedHistory = audioHistory.map(entry => ({ ...entry, selected: entry.id === audioId }));
+    const patch: Record<string, unknown> = {
+      audio_overview_history: updatedHistory,
+      audio_overview_url: selected.audio_url || notebook.audio_overview_url,
+      audio_url_expires_at: selected.audio_url_expires_at || notebook.audio_url_expires_at,
+      audio_overview_generation_status: selected.status || 'completed',
+    };
+    if (selected.attached_video?.video_url) {
+      patch.video_overview_url = selected.attached_video.video_url;
+      patch.video_url_expires_at = selected.attached_video.video_url_expires_at || null;
+      patch.video_overview_preview_url = selected.attached_video.preview_url || (notebook as any).video_overview_preview_url || null;
+      patch.video_overview_style = selected.attached_video.style || notebook.video_overview_style || null;
+      patch.video_overview_aspect = selected.attached_video.aspect || notebook.video_overview_aspect || null;
+      patch.video_overview_interval_seconds = selected.attached_video.interval_seconds || notebook.video_overview_interval_seconds || null;
+      patch.video_overview_generation_status = 'completed';
+      if (Array.isArray(selected.attached_video.slides)) {
+        patch.video_overview_slides = selected.attached_video.slides;
+      }
+    }
+    const { error } = await supabase.from('notebooks').update(patch).eq('id', notebookId);
+    if (error) {
+      console.error('Audio history selection failed', error);
+      alert('Impossible de sélectionner cet audio.');
+      return;
+    }
+    setAudioError(false);
+    await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+  };
+
+  const handleSelectSlideVariant = async (kind: 'image' | 'motion', variantId: string) => {
+    if (!notebookId || !currentSlide) return;
+    const updatedSlides = videoSlides.map((slide, index) => {
+      if (index !== currentSlideIndex) return slide;
+      const imageVariants = slide.image_variants.map(variant => ({ ...variant, selected: kind === 'image' ? variant.id === variantId : variant.selected }));
+      const motionVariants = slide.motion_variants.map(variant => ({ ...variant, selected: kind === 'motion' ? variant.id === variantId : variant.selected }));
+      const selectedImage = imageVariants.find(variant => variant.selected) || imageVariants[0] || null;
+      const selectedMotion = motionVariants.find(variant => variant.selected) || motionVariants[0] || null;
+      return {
+        ...slide,
+        image_variants: imageVariants,
+        motion_variants: motionVariants,
+        selected_image_variant_id: selectedImage?.id || null,
+        selected_motion_variant_id: selectedMotion?.id || null,
+        image_url: selectedImage?.image_url || slide.image_url || '',
+        description: selectedImage?.description || slide.description || '',
+        provider: selectedImage?.provider || slide.provider || '',
+        style: selectedImage?.style || slide.style || '',
+        aspect: selectedImage?.aspect || slide.aspect || 'landscape',
+        image_provider: selectedImage?.image_provider || slide.image_provider || '',
+        image_model: selectedImage?.image_model || slide.image_model || '',
+        image_steps: selectedImage?.image_steps ?? slide.image_steps ?? null,
+        status: selectedImage?.status || slide.status || 'ready',
+        motion_status: selectedMotion?.status || (selectedMotion ? 'ready' : 'not_requested'),
+        motion_provider: selectedMotion?.motion_provider || '',
+        motion_video_url: selectedMotion?.motion_video_url || '',
+        motion_video_path: selectedMotion?.motion_video_path || '',
+      };
+    });
+    const selectedSlide = updatedSlides[currentSlideIndex];
+    const { error } = await supabase
+      .from('notebooks')
+      .update({
+        video_overview_slides: updatedSlides,
+        video_overview_preview_url: selectedSlide?.image_url || (notebook as any)?.video_overview_preview_url || null,
+      } as any)
+      .eq('id', notebookId);
+    if (error) {
+      console.error('Slide variant selection failed', error);
+      alert('Impossible de sélectionner cette variante.');
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
   };
 
   const getStatusDisplay = () => {
@@ -592,14 +934,15 @@ const StudioSidebar = ({
       </div>
 
       <ScrollArea className="flex-1">
-        <div className="p-4">
+        <div className="p-3">
           {/* Résumé audio */}
-          <Card className="p-4 mb-4 border border-gray-200">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-medium text-gray-900">Résumé audio</h3>
+          <Card className="p-2 mb-3 border border-gray-200">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-sm font-medium text-gray-900">Narration</h3>
+            {audioHistory.length > 0 && <span className="text-[11px] text-gray-500">{audioHistory.length} audio{audioHistory.length > 1 ? 's' : ''}</span>}
           </div>
 
-          {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing ? <AudioPlayer 
+          {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing && <AudioPlayer
               audioUrl={notebook.audio_overview_url} 
               title={speakerMode === 'two' ? 'Conversation à deux voix' : 'Narration à une voix'} 
               notebookId={notebookId} 
@@ -608,47 +951,40 @@ const StudioSidebar = ({
               onRetry={handleAudioRéessayer} 
               onDeleted={handleAudioDeleted}
               onUrlRefresh={handleUrlRefresh}
-            /> : <Card className="p-3 border border-gray-200">
-              {/* Hide this div when generating or auto-refreshing */}
-              {currentStatus !== 'generating' && !isGenerating && !isAutoRefreshing && <div className="flex items-center space-x-3 mb-3">
-                  <div className="w-8 h-8 rounded flex items-center justify-center">
-                    <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="#111827">
-                      <path d="M280-120v-123q-104-14-172-93T40-520h80q0 83 58.5 141.5T320-320h10q5 0 10-1 13 20 28 37.5t32 32.5q-10 3-19.5 4.5T360-243v123h-80Zm20-282q-43-8-71.5-40.5T200-520v-240q0-50 35-85t85-35q50 0 85 35t35 85v160H280v80q0 31 5 60.5t15 57.5Zm340 2q-50 0-85-35t-35-85v-240q0-50 35-85t85-35q50 0 85 35t35 85v240q0 50-35 85t-85 35Zm-40 280v-123q-104-14-172-93t-68-184h80q0 83 58.5 141.5T640-320q83 0 141.5-58.5T840-520h80q0 105-68 184t-172 93v123h-80Zm40-360q17 0 28.5-11.5T680-520v-240q0-17-11.5-28.5T640-800q-17 0-28.5 11.5T600-760v240q0 17 11.5 28.5T640-480Zm0-160Z" />
-                    </svg>
-                  </div>
-                  <div className="flex-1">
-                    <h4 className="font-medium text-gray-900">{speakerMode === 'two' ? 'Conversation à deux voix' : 'Narration à une voix'}</h4>
-                    <p className="text-sm text-gray-600">{speakerMode === 'two' ? 'Dialogue entre deux locuteurs' : 'Monologue guidé par une seule voix'}</p>
-                  </div>
-                </div>}
-              
-              {/* Status Display */}
-              {getStatusDisplay() && <div className="flex items-center space-x-2 mb-3 p-2 rounded-md bg-transparent">
-                  {getStatusDisplay()!.icon}
-                  <div className="flex-1">
-                    <p className="text-sm font-medium text-slate-900">{getStatusDisplay()!.text}</p>
-                    <p className="text-xs text-slate-900">{getStatusDisplay()!.description}</p>
-                  </div>
-                </div>}
-              
-              {/* Audio error div */}
-              {audioError && <div className="flex items-center space-x-2 mb-3 p-2 bg-red-50 rounded-md">
-                  <AlertCircle className="h-4 w-4 text-red-600" />
-                  <div className="flex-1">
-                    <p className="text-sm text-red-600">Audio indisponible</p>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={handleAudioRéessayer} className="text-red-600 border-red-300 hover:bg-red-50">
-                    <RefreshCw className="h-4 w-4 mr-1" />
-                    Réessayer
-                  </Button>
-                </div>}
-              
-              <div className="mb-3 space-y-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="audio-speaker-mode" className="text-xs font-medium text-gray-700">Locuteurs</Label>
+            />}
+            <Card className="p-2 border border-gray-200 mt-2">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="min-w-0">
+                  <h4 className="text-sm font-medium text-gray-900">Créer un nouvel audio</h4>
+                  <p className="text-[11px] text-gray-500 truncate">Voix, durée et modèle du script</p>
+                </div>
+                <Button size="sm" onClick={handleGénérerAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 shrink-0 text-white bg-slate-900 hover:bg-slate-800">
+                  {isGenerating || currentStatus === 'generating' ? <>
+                      <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                      Génération...
+                    </> : 'Générer'}
+                </Button>
+              </div>
+
+              {getStatusDisplay() && <div className="flex items-center gap-2 mb-2 px-2 py-1 rounded-md bg-slate-50">
+                {getStatusDisplay()!.icon}
+                <p className="text-xs text-slate-900 truncate">{getStatusDisplay()!.text} · {getStatusDisplay()!.description}</p>
+              </div>}
+
+              {audioError && <div className="flex items-center gap-2 mb-2 p-2 bg-red-50 rounded-md">
+                <AlertCircle className="h-4 w-4 text-red-600" />
+                <p className="text-sm text-red-600 flex-1">Audio indisponible</p>
+                <Button size="sm" variant="outline" onClick={handleAudioRéessayer} className="h-7 text-red-600 border-red-300 hover:bg-red-50">
+                  <RefreshCw className="h-4 w-4 mr-1" />Réessayer
+                </Button>
+              </div>}
+
+              <div className="grid grid-cols-3 gap-2 mb-2">
+                <div className="space-y-1">
+                  <Label htmlFor="audio-speaker-mode" className="text-[11px] font-medium text-gray-700">Locuteurs</Label>
                   <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                    <SelectTrigger id="audio-speaker-mode" className="h-9 bg-white">
-                      <SelectValue placeholder="Choisir le nombre de locuteurs" />
+                    <SelectTrigger id="audio-speaker-mode" className="h-8 bg-white text-xs">
+                      <SelectValue placeholder="Locuteurs" />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="one">1 locuteur</SelectItem>
@@ -656,47 +992,10 @@ const StudioSidebar = ({
                     </SelectContent>
                   </Select>
                 </div>
-
-                <div className={`grid gap-3 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="audio-voice-1-select" className="text-xs font-medium text-gray-700">{speakerMode === 'two' ? 'Voix du locuteur 1' : 'Voix'}</Label>
-                    <div className="flex gap-2">
-                      <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                        <SelectTrigger id="audio-voice-1-select" className="h-9 bg-white">
-                          <SelectValue placeholder="Choisir une voix" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                      <Button type="button" size="sm" variant="outline" className="h-9 px-2" onClick={() => handlePreviewVoice(selectedVoice1)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
-                        {previewingVoice === selectedVoice1 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>
-
-                  {speakerMode === 'two' && <div className="space-y-1.5">
-                    <Label htmlFor="audio-voice-2-select" className="text-xs font-medium text-gray-700">Voix du locuteur 2</Label>
-                    <div className="flex gap-2">
-                      <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                        <SelectTrigger id="audio-voice-2-select" className="h-9 bg-white">
-                          <SelectValue placeholder="Choisir une deuxième voix" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                      <Button type="button" size="sm" variant="outline" className="h-9 px-2" onClick={() => handlePreviewVoice(selectedVoice2)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
-                        {previewingVoice === selectedVoice2 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>}
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="audio-duration-select" className="text-xs font-medium text-gray-700">Durée</Label>
+                <div className="space-y-1">
+                  <Label htmlFor="audio-duration-select" className="text-[11px] font-medium text-gray-700">Durée</Label>
                   <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                    <SelectTrigger id="audio-duration-select" className="h-9 bg-white">
+                    <SelectTrigger id="audio-duration-select" className="h-8 bg-white text-xs">
                       <SelectValue placeholder="Durée" />
                     </SelectTrigger>
                     <SelectContent>
@@ -704,30 +1003,72 @@ const StudioSidebar = ({
                     </SelectContent>
                   </Select>
                 </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="audio-text-model-select" className="text-xs font-medium text-gray-700">Modèle texte</Label>
+                <div className="space-y-1">
+                  <Label htmlFor="audio-text-model-select" className="text-[11px] font-medium text-gray-700">Modèle</Label>
                   <Select value={selectedTextModel} onValueChange={setSelectedTextModel} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                    <SelectTrigger id="audio-text-model-select" className="h-9 bg-white">
-                      <SelectValue placeholder="Modèle pour écrire le podcast" />
+                    <SelectTrigger id="audio-text-model-select" className="h-8 bg-white text-xs">
+                      <SelectValue placeholder="Modèle" />
                     </SelectTrigger>
                     <SelectContent>
                       {textModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  <p className="text-[11px] text-gray-500">Ce modèle écrit le script; les voix TTS restent séparées.</p>
                 </div>
               </div>
 
-              <div className="flex space-x-2">
-                <Button size="sm" onClick={handleGénérerAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="flex-1 text-white bg-slate-900 hover:bg-slate-800">
-                  {isGenerating || currentStatus === 'generating' ? <>
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      Génération...
-                    </> : 'Générer'}
-                </Button>
+              <div className={`grid gap-2 ${speakerMode === 'two' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                <div className="space-y-1">
+                  <Label htmlFor="audio-voice-1-select" className="text-[11px] font-medium text-gray-700">{speakerMode === 'two' ? 'Voix 1' : 'Voix'}</Label>
+                  <div className="flex gap-1.5">
+                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                      <SelectTrigger id="audio-voice-1-select" className="h-8 bg-white text-xs">
+                        <SelectValue placeholder="Voix" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    <Button type="button" size="sm" variant="outline" className="h-8 px-2" onClick={() => handlePreviewVoice(selectedVoice1)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
+                      {previewingVoice === selectedVoice1 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
+                    </Button>
+                  </div>
+                </div>
+
+                {speakerMode === 'two' && <div className="space-y-1">
+                  <Label htmlFor="audio-voice-2-select" className="text-[11px] font-medium text-gray-700">Voix 2</Label>
+                  <div className="flex gap-1.5">
+                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                      <SelectTrigger id="audio-voice-2-select" className="h-8 bg-white text-xs">
+                        <SelectValue placeholder="Voix 2" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {voiceOptions.map(voice => <SelectItem key={voice.value} value={voice.value}>{voice.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    <Button type="button" size="sm" variant="outline" className="h-8 px-2" onClick={() => handlePreviewVoice(selectedVoice2)} disabled={previewingVoice !== null} title="Prévisualiser cette voix">
+                      {previewingVoice === selectedVoice2 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />}
+                    </Button>
+                  </div>
+                </div>}
               </div>
-            </Card>}
+            </Card>
+
+            {audioHistory.length > 0 && <div className="mt-2 rounded-md border border-gray-200 bg-white p-2 space-y-1">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-medium text-gray-700">Historique audio</p>
+                <span className="text-[10px] text-gray-500">{audioHistory.length} version{audioHistory.length > 1 ? 's' : ''}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {audioHistory.slice().reverse().map((entry, index) => <button key={entry.id} type="button" className={`min-w-0 rounded border px-2 py-1 text-left text-[11px] ${entry.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50 hover:border-slate-400'}`} onClick={() => handleSelectAudioHistory(entry.id)} disabled={entry.selected}>
+                  <span className="block truncate font-medium text-gray-800">{entry.selected ? '✓ ' : ''}Audio #{audioHistory.length - index} · {formatDateTime(entry.created_at)}</span>
+                  <span className="block truncate text-[10px] text-gray-500">
+                    {entry.speaker_mode === 'two' ? `${entry.speaker_1_voice || 'voix 1'} + ${entry.speaker_2_voice || 'voix 2'}` : entry.voice || entry.speaker_1_voice || 'voix'}
+                    {entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}
+                    {entry.attached_video?.video_url ? ' · vidéo' : ''}
+                  </span>
+                </button>)}
+              </div>
+            </div>}
         </Card>
 
         {/* Vidéo illustrée */}
@@ -781,6 +1122,44 @@ const StudioSidebar = ({
                 placeholder="Décris l’image à générer..."
               />
               {currentSlide.text && <p className="text-[11px] text-gray-500 line-clamp-3">Audio : {currentSlide.text}</p>}
+              {currentSlide.image_variants.length > 0 && <div className="rounded-md border border-gray-200 bg-gray-50 p-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-gray-700">Images générées</p>
+                  <span className="text-[11px] text-gray-500">{currentSlide.image_variants.length} variante{currentSlide.image_variants.length > 1 ? 's' : ''}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {currentSlide.image_variants.map((variant, index) => <button
+                    key={variant.id}
+                    type="button"
+                    onClick={() => handleSelectSlideVariant('image', variant.id)}
+                    className={`overflow-hidden rounded border text-left ${variant.selected ? 'border-emerald-400 ring-2 ring-emerald-200' : 'border-gray-200 hover:border-slate-400'}`}
+                    title={variant.description || `Image ${index + 1}`}
+                  >
+                    <img src={variant.image_url} alt={`Variante image ${index + 1}`} className="h-20 w-full object-cover bg-black" />
+                    <div className="p-1">
+                      <p className="truncate text-[11px] font-medium text-gray-700">{variant.selected ? '✓ ' : ''}Image {index + 1}</p>
+                      <p className="truncate text-[10px] text-gray-500">{variant.style || variant.provider || formatDateTime(variant.created_at)}</p>
+                    </div>
+                  </button>)}
+                </div>
+              </div>}
+              {currentSlide.motion_variants.length > 0 && <div className="rounded-md border border-gray-200 bg-gray-50 p-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-gray-700">Animations image→vidéo</p>
+                  <span className="text-[11px] text-gray-500">{currentSlide.motion_variants.length} variante{currentSlide.motion_variants.length > 1 ? 's' : ''}</span>
+                </div>
+                <div className="space-y-1.5">
+                  {currentSlide.motion_variants.map((variant, index) => <div key={variant.id} className={`flex items-center justify-between gap-2 rounded border p-2 text-xs ${variant.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-white'}`}>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-gray-800">{variant.selected ? '✓ ' : ''}Animation {index + 1}</p>
+                      <p className="truncate text-[11px] text-gray-500">{variant.motion_provider || variant.status || formatDateTime(variant.created_at)}</p>
+                    </div>
+                    <Button size="sm" variant={variant.selected ? 'default' : 'outline'} className="h-7 px-2 shrink-0" onClick={() => handleSelectSlideVariant('motion', variant.id)} disabled={variant.selected}>
+                      {variant.selected ? 'Active' : 'Choisir'}
+                    </Button>
+                  </div>)}
+                </div>
+              </div>}
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-style-select" className="text-xs font-medium text-gray-700">Style image</Label>
