@@ -43,43 +43,6 @@ export const useSources = (notebookId?: string) => {
 
       if (error) throw error;
 
-      const staleCutoffMs = Date.now() - 5 * 60 * 1000;
-      const staleSources = (data || []).filter((source: any) =>
-        ['uploading', 'processing', 'pending'].includes(source?.processing_status) &&
-        new Date(source.updated_at || source.created_at).getTime() < staleCutoffMs
-      );
-
-      if (staleSources.length > 0) {
-        await Promise.all(staleSources.map(async (source: any) => {
-          const metadata = {
-            ...(source.metadata || {}),
-            autoFailedAt: new Date().toISOString(),
-            autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-          };
-          const { error: updateError } = await supabase
-            .from('sources')
-            .update({ processing_status: 'failed', metadata } as any)
-            .eq('id', source.id)
-            .in('processing_status', ['uploading', 'processing', 'pending']);
-          if (updateError) {
-            console.warn('Unable to mark stale source as failed:', source.id, updateError);
-          }
-        }));
-
-        return (data || []).map((source: any) =>
-          staleSources.some((stale: any) => stale.id === source.id)
-            ? {
-                ...source,
-                processing_status: 'failed',
-                metadata: {
-                  ...(source.metadata || {}),
-                  autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-                },
-              }
-            : source
-        );
-      }
-
       return data;
     },
     enabled: !!notebookId,
@@ -194,43 +157,6 @@ export const useSources = (notebookId?: string) => {
 
       if (error) throw error;
 
-      const staleCutoffMs = Date.now() - 5 * 60 * 1000;
-      const staleSources = (data || []).filter((source: any) =>
-        ['uploading', 'processing', 'pending'].includes(source?.processing_status) &&
-        new Date(source.updated_at || source.created_at).getTime() < staleCutoffMs
-      );
-
-      if (staleSources.length > 0) {
-        await Promise.all(staleSources.map(async (source: any) => {
-          const metadata = {
-            ...(source.metadata || {}),
-            autoFailedAt: new Date().toISOString(),
-            autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-          };
-          const { error: updateError } = await supabase
-            .from('sources')
-            .update({ processing_status: 'failed', metadata } as any)
-            .eq('id', source.id)
-            .in('processing_status', ['uploading', 'processing', 'pending']);
-          if (updateError) {
-            console.warn('Unable to mark stale source as failed:', source.id, updateError);
-          }
-        }));
-
-        return (data || []).map((source: any) =>
-          staleSources.some((stale: any) => stale.id === source.id)
-            ? {
-                ...source,
-                processing_status: 'failed',
-                metadata: {
-                  ...(source.metadata || {}),
-                  autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-                },
-              }
-            : source
-        );
-      }
-
       return data;
     },
     onSuccess: async (newSource) => {
@@ -303,43 +229,6 @@ export const useSources = (notebookId?: string) => {
         .single();
 
       if (error) throw error;
-
-      const staleCutoffMs = Date.now() - 5 * 60 * 1000;
-      const staleSources = (data || []).filter((source: any) =>
-        ['uploading', 'processing', 'pending'].includes(source?.processing_status) &&
-        new Date(source.updated_at || source.created_at).getTime() < staleCutoffMs
-      );
-
-      if (staleSources.length > 0) {
-        await Promise.all(staleSources.map(async (source: any) => {
-          const metadata = {
-            ...(source.metadata || {}),
-            autoFailedAt: new Date().toISOString(),
-            autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-          };
-          const { error: updateError } = await supabase
-            .from('sources')
-            .update({ processing_status: 'failed', metadata } as any)
-            .eq('id', source.id)
-            .in('processing_status', ['uploading', 'processing', 'pending']);
-          if (updateError) {
-            console.warn('Unable to mark stale source as failed:', source.id, updateError);
-          }
-        }));
-
-        return (data || []).map((source: any) =>
-          staleSources.some((stale: any) => stale.id === source.id)
-            ? {
-                ...source,
-                processing_status: 'failed',
-                metadata: {
-                  ...(source.metadata || {}),
-                  autoFailReason: 'Traitement bloqué ou webhook n8n terminé sans callback',
-                },
-              }
-            : source
-        );
-      }
 
       return data;
     },
