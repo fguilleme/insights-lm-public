@@ -58,6 +58,7 @@ type SlideImageVariant = {
   selected?: boolean;
   status?: string;
   image_url?: string;
+  image_storage_path?: string;
   provider?: string;
   description?: string;
   style?: string;
@@ -90,6 +91,7 @@ type VideoSlideHistory = {
   image_model?: string;
   image_steps?: number | null;
   image_url?: string;
+  image_storage_path?: string;
   motion_status?: string;
   motion_provider?: string;
   motion_video_url?: string;
@@ -153,6 +155,7 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
       selected: Boolean(variant.selected),
       status: variant.status || 'ready',
       image_url: variant.image_url || '',
+      image_storage_path: variant.image_storage_path || variant.storage_path || '',
       provider: variant.provider || '',
       description: variant.description || '',
       style: variant.style || base.style || '',
@@ -170,6 +173,7 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
       selected: true,
       status: base.status || 'ready',
       image_url: base.image_url,
+      image_storage_path: base.image_storage_path || '',
       provider: base.provider || '',
       description: base.description || '',
       style: base.style || '',
@@ -230,6 +234,7 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
     image_model: selectedImage?.image_model || base.image_model || '',
     image_steps: selectedImage?.image_steps ?? base.image_steps ?? null,
     image_url: selectedImage?.image_url || base.image_url || '',
+    image_storage_path: selectedImage?.image_storage_path || base.image_storage_path || '',
     motion_status: selectedMotion?.status || base.motion_status || 'not_requested',
     motion_provider: selectedMotion?.motion_provider || base.motion_provider || '',
     motion_video_url: selectedMotion?.motion_video_url || base.motion_video_url || '',
@@ -276,6 +281,8 @@ const StudioSidebar = ({
   const [selectedFalModel, setSelectedFalModel] = useState<'flux-schnell' | 'flux-dev' | 'nano-banana'>('flux-schnell');
   const [selectedSlideAnimationMode, setSelectedSlideAnimationMode] = useState<'still' | 'loop_i2v'>('still');
   const [isAnimatingSlide, setIsAnimatingSlide] = useState(false);
+  const [locallyRegeneratingSlides, setLocallyRegeneratingSlides] = useState<Record<number, number>>({});
+  const [locallyAnimatingSlides, setLocallyAnimatingSlides] = useState<Record<number, number>>({});
   const [videoAudioSource, setVideoAudioSource] = useState<'generated' | 'upload'>('generated');
   const [importedVideoAudioFile, setImportedVideoAudioFile] = useState<File | null>(null);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
@@ -364,6 +371,26 @@ const StudioSidebar = ({
   }, [(notebook as any)?.video_overview_slides]);
   const videoSlides = optimisticVideoSlides || notebookVideoSlides;
   const currentSlide = videoSlides[currentSlideIndex] || null;
+  const markLocalSlidePending = (kind: 'image' | 'motion', index: number, baselineCount: number) => {
+    if (kind === 'image') {
+      setLocallyRegeneratingSlides(prev => ({ ...prev, [index]: baselineCount }));
+    } else {
+      setLocallyAnimatingSlides(prev => ({ ...prev, [index]: baselineCount }));
+    }
+  };
+  const clearLocalSlidePending = (kind: 'image' | 'motion', index: number) => {
+    const setter = kind === 'image' ? setLocallyRegeneratingSlides : setLocallyAnimatingSlides;
+    setter(prev => {
+      if (!(index in prev)) return prev;
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  };
+  const hasLocalRegenerationPending = Object.prototype.hasOwnProperty.call(locallyRegeneratingSlides, currentSlideIndex);
+  const hasLocalAnimationPending = Object.prototype.hasOwnProperty.call(locallyAnimatingSlides, currentSlideIndex);
+  const currentSlideRegenerating = Boolean(currentSlide && (isRegeneratingSlide || hasLocalRegenerationPending || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating'));
+  const currentSlideAnimating = Boolean(currentSlide && (isAnimatingSlide || hasLocalAnimationPending || currentSlide.motion_status === 'generating'));
   const selectedImageVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'image') as SlideImageVariant | null : null;
   const selectedMotionVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'motion') as SlideMotionVariant | null : null;
   const previewUrl = selectedImageVariant?.image_url || currentSlide?.image_url || (notebook as any)?.video_overview_preview_url;
@@ -429,28 +456,58 @@ const StudioSidebar = ({
   }, [currentSlideIndex, currentSlide?.style, currentSlide?.aspect, currentSlide?.image_provider, currentSlide?.image_model, currentSlide?.image_steps]);
 
   useEffect(() => {
+    setLocallyRegeneratingSlides(prev => {
+      const entries = Object.entries(prev);
+      if (!entries.length) return prev;
+      const next = { ...prev };
+      entries.forEach(([indexKey, baselineCount]) => {
+        const index = Number(indexKey);
+        const slide = notebookVideoSlides[index];
+        const count = Array.isArray(slide?.image_variants) ? slide.image_variants.length : 0;
+        if (slide && (count > Number(baselineCount) || slide.status === 'regeneration_failed')) delete next[index];
+      });
+      return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+    });
+    setLocallyAnimatingSlides(prev => {
+      const entries = Object.entries(prev);
+      if (!entries.length) return prev;
+      const next = { ...prev };
+      entries.forEach(([indexKey, baselineCount]) => {
+        const index = Number(indexKey);
+        const slide = notebookVideoSlides[index];
+        const count = Array.isArray(slide?.motion_variants) ? slide.motion_variants.length : 0;
+        if (slide && (count > Number(baselineCount) || ['failed', 'upload_failed'].includes(String(slide.motion_status || '')))) delete next[index];
+      });
+      return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+    });
+  }, [notebookVideoSlides]);
+
+  useEffect(() => {
     const hasPendingSlide = videoSlides.some((slide: any) =>
       slide?.status === 'pending_regeneration' ||
       slide?.status === 'regenerating' ||
       slide?.motion_status === 'generating'
-    );
+    ) || Object.keys(locallyRegeneratingSlides).length > 0 || Object.keys(locallyAnimatingSlides).length > 0;
     if (!hasPendingSlide) return;
     const interval = setInterval(() => {
       queryClient.invalidateQueries({ queryKey: ['notebooks'] });
     }, 3000);
     return () => clearInterval(interval);
-  }, [videoSlides, queryClient]);
+  }, [videoSlides, locallyRegeneratingSlides, locallyAnimatingSlides, queryClient]);
 
   const handleRegenerateCurrentSlide = async () => {
     if (!notebookId || !currentSlide) return;
+    const targetIndex = currentSlideIndex;
     setIsRegeneratingSlide(true);
+    markLocalSlidePending('image', targetIndex, currentSlide.image_variants?.length || 0);
+    setOptimisticVideoSlides(videoSlides.map((slide, index) => index === targetIndex ? { ...slide, status: 'regenerating' } : slide));
     try {
       const res = await fetch('/video-api/v1/video/regenerate-slide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           notebook_id: notebookId,
-          index: currentSlideIndex,
+          index: targetIndex,
           description: editedSlideDescription,
           style: selectedVideoStyle === 'custom' ? `custom:${customVideoStyle.trim()}` : selectedVideoStyle || notebook?.video_overview_style || 'illustration',
           custom_style_prompt: selectedVideoStyle === 'custom' ? customVideoStyle.trim() : '',
@@ -464,6 +521,8 @@ const StudioSidebar = ({
       if (!res.ok) throw new Error(await res.text());
       await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
     } catch (error) {
+      clearLocalSlidePending('image', targetIndex);
+      setOptimisticVideoSlides(null);
       console.error('Slide regeneration failed', error);
       alert('Impossible de régénérer cette image.');
     } finally {
@@ -473,14 +532,17 @@ const StudioSidebar = ({
 
   const handleAnimateCurrentSlide = async () => {
     if (!notebookId || !currentSlide?.image_url) return;
+    const targetIndex = currentSlideIndex;
     setIsAnimatingSlide(true);
+    markLocalSlidePending('motion', targetIndex, currentSlide.motion_variants?.length || 0);
+    setOptimisticVideoSlides(videoSlides.map((slide, index) => index === targetIndex ? { ...slide, motion_status: 'generating' } : slide));
     try {
       const res = await fetch('/video-api/v1/video/animate-slide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           notebook_id: notebookId,
-          index: currentSlideIndex,
+          index: targetIndex,
           description: editedSlideDescription || currentSlide.description || currentSlide.text || '',
           aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
           slides: videoSlides,
@@ -489,6 +551,8 @@ const StudioSidebar = ({
       if (!res.ok) throw new Error(await res.text());
       await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
     } catch (error) {
+      clearLocalSlidePending('motion', targetIndex);
+      setOptimisticVideoSlides(null);
       console.error('Slide animation failed', error);
       alert('Impossible de créer la vidéo courte pour cette image.');
     } finally {
@@ -882,6 +946,7 @@ const StudioSidebar = ({
         selected_image_variant_id: selectedImage?.id || null,
         selected_motion_variant_id: selectedMotion?.id || null,
         image_url: selectedImage?.image_url || slide.image_url || '',
+        image_storage_path: selectedImage?.image_storage_path || slide.image_storage_path || '',
         description: selectedImage?.description || slide.description || '',
         provider: selectedImage?.provider || slide.provider || '',
         style: selectedImage?.style || slide.style || '',
@@ -1232,7 +1297,7 @@ const StudioSidebar = ({
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-style-select" className="text-xs font-medium text-gray-700">Style image</Label>
-                  <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                  <Select value={selectedVideoStyle} onValueChange={setSelectedVideoStyle} disabled={currentSlideRegenerating}>
                     <SelectTrigger id="regen-style-select" className="h-9 bg-white">
                       <SelectValue placeholder="Style" />
                     </SelectTrigger>
@@ -1244,13 +1309,13 @@ const StudioSidebar = ({
                     value={customVideoStyle}
                     onChange={(event) => setCustomVideoStyle(event.target.value)}
                     placeholder="Calligraphy chinoises…"
-                    disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}
+                    disabled={currentSlideRegenerating}
                     className="h-8 w-full rounded-md border border-gray-200 bg-white px-2 text-xs text-gray-800"
                   />}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-aspect-select" className="text-xs font-medium text-gray-700">Format image</Label>
-                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                  <Select value={selectedVideoAspect} onValueChange={(value) => setSelectedVideoAspect(value as 'landscape' | 'portrait')} disabled={currentSlideRegenerating}>
                     <SelectTrigger id="regen-aspect-select" className="h-9 bg-white">
                       <SelectValue placeholder="Format" />
                     </SelectTrigger>
@@ -1263,7 +1328,7 @@ const StudioSidebar = ({
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-provider-select" className="text-xs font-medium text-gray-700">Moteur</Label>
-                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                  <Select value={selectedImageProvider} onValueChange={(value) => setSelectedImageProvider(value as 'auto' | 'lens' | 'local' | 'fal')} disabled={currentSlideRegenerating}>
                     <SelectTrigger id="regen-provider-select" className="h-9 bg-white">
                       <SelectValue placeholder="Moteur" />
                     </SelectTrigger>
@@ -1274,7 +1339,7 @@ const StudioSidebar = ({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-fal-model-select" className="text-xs font-medium text-gray-700">Modèle FAL</Label>
-                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating' || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
+                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={currentSlideRegenerating || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
                     <SelectTrigger id="regen-fal-model-select" className="h-9 bg-white">
                       <SelectValue placeholder="Modèle FAL" />
                     </SelectTrigger>
@@ -1285,7 +1350,7 @@ const StudioSidebar = ({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="regen-image-steps-select" className="text-xs font-medium text-gray-700">Qualité</Label>
-                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={isRegeneratingSlide || currentSlide.status === 'regenerating'}>
+                  <Select value={selectedImageSteps} onValueChange={setSelectedImageSteps} disabled={currentSlideRegenerating}>
                     <SelectTrigger id="regen-image-steps-select" className="h-9 bg-white">
                       <SelectValue placeholder="Steps" />
                     </SelectTrigger>
@@ -1295,11 +1360,11 @@ const StudioSidebar = ({
                   </Select>
                 </div>
               </div>
-              <Button size="sm" variant="outline" onClick={handleRegenerateCurrentSlide} disabled={isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' || !editedSlideDescription.trim()} className="w-full">
-                {isRegeneratingSlide || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image maintenant</>}
+              <Button size="sm" variant="outline" onClick={handleRegenerateCurrentSlide} disabled={currentSlideRegenerating || !editedSlideDescription.trim()} className="w-full">
+                {currentSlideRegenerating ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Régénération...</> : <><RefreshCw className="h-4 w-4 mr-2" />Régénérer cette image maintenant</>}
               </Button>
-              <Button size="sm" variant="outline" onClick={handleAnimateCurrentSlide} disabled={isAnimatingSlide || currentSlide.motion_status === 'generating' || currentSlide.status !== 'ready' || !currentSlide.image_url} className="w-full">
-                {isAnimatingSlide || currentSlide.motion_status === 'generating' ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Création image→vidéo...</> : <><Video className="h-4 w-4 mr-2" />Créer une vidéo courte pour cette image</>}
+              <Button size="sm" variant="outline" onClick={handleAnimateCurrentSlide} disabled={currentSlideAnimating || currentSlide.status !== 'ready' || !currentSlide.image_url} className="w-full">
+                {currentSlideAnimating ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Création image→vidéo...</> : <><Video className="h-4 w-4 mr-2" />Créer une vidéo courte pour cette image</>}
               </Button>
               <p className="text-[11px] text-gray-500">Optionnel : si aucune vidéo courte n’est prête, le montage garde l’image fixe. Si elle existe, “Remixer” la boucle pour remplir la durée de la slide.</p>
             </div>}

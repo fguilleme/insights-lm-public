@@ -546,6 +546,23 @@ def download(url: str, dest: Path) -> None:
         dest.write_bytes(r.read())
 
 
+def resolve_public_media_url(url: str) -> str:
+    """Make frontend-relative signed media URLs fetchable from the host-side video service."""
+    url = str(url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("http://") or url.startswith("https://"):
+        return url
+    if url.startswith("/"):
+        base = (
+            os.environ.get("INSIGHTSLM_PUBLIC_BASE_URL")
+            or os.environ.get("PUBLIC_APP_URL")
+            or "http://192.168.1.36:3010"
+        ).rstrip("/")
+        return f"{base}{url}"
+    return url
+
+
 def run(cmd: list[str], timeout: int = 900) -> subprocess.CompletedProcess[str]:
     logging.info("run: %s", " ".join(cmd[:8]) + (" ..." if len(cmd) > 8 else ""))
     proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
@@ -1725,6 +1742,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 logging.info("  slide %d/%d: %s image OK", i + 1, n, provider)
                 update_progress(notebook_id, f"Image {i + 1}/{n} ({provider})")
                 preview_url = upload_preview_to_supabase(notebook_id, img_path, i + 1, n, prompt, aligned[i].get("text", ""))
+                image_storage_path = f"{notebook_id}/slide_{i:04d}.jpg" if preview_url else ""
                 clip_path: Path | None = None
                 motion_url = ""
                 motion_storage_path = ""
@@ -1745,6 +1763,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 slides.append({
                     "index": i,
                     "image_url": preview_url,
+                    "image_storage_path": image_storage_path,
                     "description": styled_slide_description(prompt, style, aspect),
                     "text": aligned[i].get("text", ""),
                     "provider": provider,
@@ -1766,10 +1785,12 @@ def build_video(payload: dict[str, Any]) -> bytes:
             draw_panel(img_path, aligned[i]["text"], style, aspect, i, n)
             images.append(img_path)
             preview_url = upload_preview_to_supabase(notebook_id, img_path, i + 1, n, prompt, aligned[i].get("text", ""))
+            image_storage_path = f"{notebook_id}/slide_{i:04d}.jpg" if preview_url else ""
             slide_media.append({"image": img_path, "clip": None})
             slides.append({
                 "index": i,
                 "image_url": preview_url,
+                "image_storage_path": image_storage_path,
                 "description": styled_slide_description(prompt, style, aspect),
                 "text": aligned[i].get("text", ""),
                 "provider": "Pillow",
@@ -1826,13 +1847,13 @@ def sign_storage_url(bucket: str, object_path: str, expires_in: int = 86400) -> 
     return f"{media_base}/storage/v1{signed_url}" if signed_url else ""
 
 
-def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: int, slide_count: int, prompt: str = "", text: str = "") -> str:
-    """Upload current slide preview and update notebooks.video_overview_preview_url. Returns signed URL."""
+def upload_preview_object_to_supabase(notebook_id: str, image_path: Path, object_path: str, slide_index: int, slide_count: int) -> tuple[str, str]:
+    """Upload one preview object and update the visible preview URL. Returns (signed URL, storage path)."""
     supabase_url = os.environ.get("SUPABASE_URL", "")
     service_key = os.environ.get("SERVICE_ROLE_KEY", "")
     if not supabase_url or not service_key or notebook_id == "unknown":
-        return ""
-    object_path = f"{notebook_id}/slide_{slide_index - 1:04d}.jpg"
+        return "", ""
+    object_path = object_path.strip().lstrip("/")
     image_bytes = image_path.read_bytes()
     upload_url = f"{supabase_url}/storage/v1/object/videos/{object_path}"
     req = urllib.request.Request(
@@ -1850,10 +1871,10 @@ def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: 
         with urllib.request.urlopen(req, timeout=60) as resp:
             if resp.status not in (200, 201):
                 logging.warning("Preview upload returned HTTP %s", resp.status)
-                return ""
+                return "", ""
         preview_url = sign_storage_url("videos", object_path, 86400)
         if not preview_url:
-            return ""
+            return "", ""
         patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
         patch_payload = json.dumps({
             "video_overview_preview_url": preview_url,
@@ -1872,10 +1893,23 @@ def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: 
         )
         with urllib.request.urlopen(req2, timeout=30):
             pass
-        return preview_url
+        return preview_url, object_path
     except Exception as e:
         logging.warning("Preview upload/update failed: %s", e)
-        return ""
+        return "", ""
+
+
+def upload_preview_to_supabase(notebook_id: str, image_path: Path, slide_index: int, slide_count: int, prompt: str = "", text: str = "") -> str:
+    """Upload current slide preview at the legacy stable path. Returns signed URL."""
+    object_path = f"{notebook_id}/slide_{slide_index - 1:04d}.jpg"
+    preview_url, _ = upload_preview_object_to_supabase(notebook_id, image_path, object_path, slide_index, slide_count)
+    return preview_url
+
+
+def upload_preview_variant_to_supabase(notebook_id: str, image_path: Path, slide_index: int, slide_count: int, variant_id: str) -> tuple[str, str]:
+    """Upload an immutable image variant so later remix/animation can use exactly the selected variant."""
+    object_path = f"{notebook_id}/slide_variants/slide_{slide_index - 1:04d}_{variant_id}.jpg"
+    return upload_preview_object_to_supabase(notebook_id, image_path, object_path, slide_index, slide_count)
 
 
 def upload_motion_clip_to_supabase(notebook_id: str, clip_path: Path, slide_index: int) -> tuple[str, str]:
@@ -2214,6 +2248,7 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
             "selected": True,
             "status": normalized.get("status") or "ready",
             "image_url": normalized.get("image_url") or "",
+            "image_storage_path": normalized.get("image_storage_path") or "",
             "provider": normalized.get("provider") or "",
             "description": normalized.get("description") or "",
             "style": normalized.get("style") or "",
@@ -2239,7 +2274,8 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
         selected_image_variant_id = str(next((variant.get("id") for variant in image_variants if variant.get("selected")), image_variants[0].get("id") or ""))
 
     selected_motion_variant_id = str(normalized.get("selected_motion_variant_id") or "")
-    if not selected_motion_variant_id and motion_variants:
+    transient_motion_status = str(normalized.get("motion_status") or "") in {"generating", "failed", "upload_failed"}
+    if not selected_motion_variant_id and motion_variants and not transient_motion_status:
         selected_motion_variant_id = str(next((variant.get("id") for variant in motion_variants if variant.get("selected")), motion_variants[0].get("id") or ""))
 
     for variant in image_variants:
@@ -2248,7 +2284,9 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
         variant["selected"] = str(variant.get("id") or "") == selected_motion_variant_id
 
     selected_image = next((variant for variant in image_variants if variant.get("selected")), image_variants[0] if image_variants else None)
-    selected_motion = next((variant for variant in motion_variants if variant.get("selected")), motion_variants[0] if motion_variants else None)
+    selected_motion = next((variant for variant in motion_variants if variant.get("selected")), None)
+    if selected_motion is None and motion_variants and not transient_motion_status:
+        selected_motion = motion_variants[0]
 
     normalized["image_variants"] = image_variants
     normalized["motion_variants"] = motion_variants
@@ -2257,6 +2295,7 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
 
     if selected_image:
         normalized["image_url"] = selected_image.get("image_url", "")
+        normalized["image_storage_path"] = selected_image.get("image_storage_path", normalized.get("image_storage_path", ""))
         normalized["provider"] = selected_image.get("provider", normalized.get("provider", ""))
         normalized["description"] = selected_image.get("description", normalized.get("description", ""))
         normalized["style"] = selected_image.get("style", normalized.get("style", ""))
@@ -2271,6 +2310,8 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
         normalized["motion_provider"] = selected_motion.get("motion_provider", normalized.get("motion_provider", ""))
         normalized["motion_video_url"] = selected_motion.get("motion_video_url", normalized.get("motion_video_url", ""))
         normalized["motion_video_path"] = selected_motion.get("motion_video_path", normalized.get("motion_video_path", ""))
+        if transient_motion_status:
+            normalized["motion_status"] = str(slide.get("motion_status") or normalized.get("motion_status") or "generating")
     else:
         normalized.setdefault("motion_status", normalized.get("motion_status", "not_requested"))
         normalized.setdefault("motion_provider", normalized.get("motion_provider", ""))
@@ -2279,6 +2320,42 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
 
     return normalized
 
+
+
+
+def _selected_slide_image(slide: dict[str, Any]) -> tuple[str, str, str]:
+    normalized = _coerce_slide_variants(slide)
+    selected_id = str(normalized.get("selected_image_variant_id") or "")
+    variants = normalized.get("image_variants") if isinstance(normalized.get("image_variants"), list) else []
+    selected = next((v for v in variants if str(v.get("id") or "") == selected_id), None)
+    if not selected and variants:
+        selected = next((v for v in variants if v.get("selected")), variants[0])
+    if selected:
+        storage_path = str(selected.get("image_storage_path") or selected.get("storage_path") or normalized.get("image_storage_path") or "").strip().lstrip("/")
+        image_url = str(selected.get("image_url") or normalized.get("image_url") or "").strip()
+        return storage_path, image_url, str(selected.get("id") or selected_id or "")
+    return str(normalized.get("image_storage_path") or "").strip().lstrip("/"), str(normalized.get("image_url") or "").strip(), selected_id
+
+
+def _selected_slide_image_path(slide: dict[str, Any]) -> str:
+    storage_path, _, _ = _selected_slide_image(slide)
+    return storage_path
+
+
+def download_selected_slide_image(notebook_id: str, slide: dict[str, Any], index: int, dest: Path) -> None:
+    storage_path, image_url, variant_id = _selected_slide_image(slide)
+    if storage_path:
+        logging.info("Using selected image variant %s storage=%s", variant_id or "unknown", storage_path)
+        download_storage_object("videos", storage_path, dest)
+        return
+    if image_url:
+        resolved = resolve_public_media_url(image_url)
+        logging.info("Using selected image variant %s signed URL fallback", variant_id or "unknown")
+        download(resolved, dest)
+        return
+    # Legacy fallback: older rows only had a stable per-slide object, which may be the latest generated image.
+    logging.warning("Selected image variant has no storage path or URL; falling back to stable slide_%04d.jpg", index)
+    download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", dest)
 
 def update_video_slides(notebook_id: str, slides: list[dict[str, Any]]) -> None:
     """Persist generated slide previews/descriptions for the frontend carousel."""
@@ -2517,7 +2594,7 @@ def remix_video_from_existing_assets(payload: dict[str, Any]) -> bytes:
             index = int(slide.get("index", pos - 1))
             img_path = work / f"slide_{index:04d}.jpg"
             update_progress(notebook_id, f"Téléchargement image {pos}/{total}")
-            download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", img_path)
+            download_selected_slide_image(notebook_id, base_slide, index, img_path)
             # Normalize any odd storage object into expected JPEG dimensions.
             pil_img = Image.open(img_path).convert("RGB")
             target_w, target_h = ((1920, 1080) if aspect == "landscape" else (1080, 1920))
@@ -2763,13 +2840,15 @@ class Handler(BaseHTTPRequestHandler):
                             pil_img.save(img_path, "JPEG", quality=92)
                         else:
                             draw_panel(img_path, visual_description, style, aspect, index, max(len(slides), index + 1))
-                        image_url = upload_preview_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), stored_description, "")
+                        new_variant_id = uuid.uuid4().hex
+                        image_url, image_storage_path = upload_preview_variant_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), new_variant_id)
                     new_image_variant = {
-                        "id": uuid.uuid4().hex,
+                        "id": new_variant_id,
                         "created_at": _now_iso(),
                         "selected": True,
                         "status": "ready",
                         "image_url": image_url,
+                        "image_storage_path": image_storage_path,
                         "provider": provider,
                         "description": stored_description,
                         "style": style,
@@ -2831,7 +2910,7 @@ class Handler(BaseHTTPRequestHandler):
                         work = Path(td)
                         img_path = work / f"slide_{index:04d}.jpg"
                         clip_path = work / f"slide_{index:04d}_motion.mp4"
-                        download_storage_object("videos", f"{notebook_id}/slide_{index:04d}.jpg", img_path)
+                        download_selected_slide_image(notebook_id, base_slide, index, img_path)
                         clip_bytes, provider = generate_image_to_video_fal(img_path, description or str(base_slide.get("description") or ""), aspect, index)
                         if not clip_bytes:
                             slides[index] = {**base_slide, "motion_status": "failed", "motion_provider": provider}
