@@ -66,6 +66,7 @@ type SlideImageVariant = {
   image_provider?: string;
   image_model?: string;
   image_steps?: number | null;
+  error_message?: string;
 };
 
 type SlideMotionVariant = {
@@ -90,6 +91,7 @@ type VideoSlideHistory = {
   image_provider?: string;
   image_model?: string;
   image_steps?: number | null;
+  error_message?: string;
   image_url?: string;
   image_storage_path?: string;
   motion_status?: string;
@@ -278,7 +280,7 @@ const StudioSidebar = ({
   const [selectedVideoInterval, setSelectedVideoInterval] = useState('30');
   const [selectedImageSteps, setSelectedImageSteps] = useState('32');
   const [selectedImageProvider, setSelectedImageProvider] = useState<'auto' | 'lens' | 'local' | 'fal'>('fal');
-  const [selectedFalModel, setSelectedFalModel] = useState<'flux-schnell' | 'flux-dev' | 'nano-banana'>('flux-schnell');
+  const [selectedFalModel, setSelectedFalModel] = useState<'flux-dev' | 'gpt-image' | 'grok-imagine' | 'nano-banana'>('gpt-image');
   const [selectedSlideAnimationMode, setSelectedSlideAnimationMode] = useState<'still' | 'loop_i2v'>('still');
   const [isAnimatingSlide, setIsAnimatingSlide] = useState(false);
   const [locallyRegeneratingSlides, setLocallyRegeneratingSlides] = useState<Record<number, number>>({});
@@ -389,7 +391,8 @@ const StudioSidebar = ({
   };
   const hasLocalRegenerationPending = Object.prototype.hasOwnProperty.call(locallyRegeneratingSlides, currentSlideIndex);
   const hasLocalAnimationPending = Object.prototype.hasOwnProperty.call(locallyAnimatingSlides, currentSlideIndex);
-  const currentSlideRegenerating = Boolean(currentSlide && (isRegeneratingSlide || hasLocalRegenerationPending || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating'));
+  const currentSlideHasError = Boolean(currentSlide?.error_message || currentSlide?.status === 'regeneration_failed');
+  const currentSlideRegenerating = Boolean(currentSlide && !currentSlideHasError && (isRegeneratingSlide || hasLocalRegenerationPending || currentSlide.status === 'pending_regeneration' || currentSlide.status === 'regenerating'));
   const currentSlideAnimating = Boolean(currentSlide && (isAnimatingSlide || hasLocalAnimationPending || currentSlide.motion_status === 'generating'));
   const selectedImageVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'image') as SlideImageVariant | null : null;
   const selectedMotionVariant = currentSlide ? getSelectedVideoSlideVariant(currentSlide, 'motion') as SlideMotionVariant | null : null;
@@ -447,8 +450,8 @@ const StudioSidebar = ({
     if (currentSlide.image_provider && ['auto', 'lens', 'local', 'fal'].includes(currentSlide.image_provider)) {
       setSelectedImageProvider(currentSlide.image_provider as 'auto' | 'lens' | 'local' | 'fal');
     }
-    if (currentSlide.image_model && ['flux-schnell', 'flux-dev', 'nano-banana'].includes(currentSlide.image_model)) {
-      setSelectedFalModel(currentSlide.image_model as 'flux-schnell' | 'flux-dev' | 'nano-banana');
+    if (currentSlide.image_model && ['flux-dev', 'gpt-image', 'grok-imagine', 'nano-banana'].includes(currentSlide.image_model)) {
+      setSelectedFalModel(currentSlide.image_model as 'flux-dev' | 'gpt-image' | 'grok-imagine' | 'nano-banana');
     }
     if (currentSlide.image_steps) {
       setSelectedImageSteps(String(currentSlide.image_steps));
@@ -464,7 +467,7 @@ const StudioSidebar = ({
         const index = Number(indexKey);
         const slide = notebookVideoSlides[index];
         const count = Array.isArray(slide?.image_variants) ? slide.image_variants.length : 0;
-        if (slide && (count > Number(baselineCount) || slide.status === 'regeneration_failed')) delete next[index];
+        if (slide && (count > Number(baselineCount) || slide.status === 'regeneration_failed' || slide.error_message)) delete next[index];
       });
       return Object.keys(next).length === Object.keys(prev).length ? prev : next;
     });
@@ -484,9 +487,11 @@ const StudioSidebar = ({
 
   useEffect(() => {
     const hasPendingSlide = videoSlides.some((slide: any) =>
-      slide?.status === 'pending_regeneration' ||
-      slide?.status === 'regenerating' ||
-      slide?.motion_status === 'generating'
+      !slide?.error_message && (
+        slide?.status === 'pending_regeneration' ||
+        slide?.status === 'regenerating' ||
+        slide?.motion_status === 'generating'
+      )
     ) || Object.keys(locallyRegeneratingSlides).length > 0 || Object.keys(locallyAnimatingSlides).length > 0;
     if (!hasPendingSlide) return;
     const interval = setInterval(() => {
@@ -751,14 +756,15 @@ const StudioSidebar = ({
   ];
 
   const falModelOptions = [
-    { value: 'flux-schnell', label: 'FLUX Schnell' },
-    { value: 'flux-dev', label: 'FLUX Dev' },
-    { value: 'nano-banana', label: 'Nano Banana' },
+    { value: 'gpt-image', label: 'GPT Image (~$0.04/image)' },
+    { value: 'grok-imagine', label: 'Grok Imagine (~$0.03/image)' },
+    { value: 'flux-dev', label: 'FLUX Dev (~$0.025/image)' },
+    { value: 'nano-banana', label: 'Nano Banana (~$0.04/image)' },
   ];
 
   const slideAnimationOptions = [
     { value: 'still', label: 'Image fixe' },
-    { value: 'loop_i2v', label: 'Image→vidéo FAL, bouclée' },
+    { value: 'loop_i2v', label: 'Image→vidéo FAL 5s (~$0.28/image animée)' },
   ];
 
   useEffect(() => {
@@ -1222,6 +1228,7 @@ const StudioSidebar = ({
                 {currentSlide?.motion_status === 'ready' && <span className="ml-2 rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">animée</span>}
                 {currentSlide?.motion_status && ['failed', 'upload_failed'].includes(currentSlide.motion_status) && <span className="ml-2 rounded bg-red-100 px-2 py-0.5 text-red-800">échec animation</span>}
               </p>
+              {currentSlide?.error_message && <p className="mt-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-800">{currentSlide.error_message}</p>}
               {videoSlides.length > 1 && <div className="flex gap-1">
                 <Button variant="outline" size="sm" className="h-7 px-2" onClick={() => setCurrentSlideIndex(Math.max(0, currentSlideIndex - 1))} disabled={currentSlideIndex <= 0}>
                   <ChevronLeft className="h-3 w-3" />
@@ -1338,10 +1345,10 @@ const StudioSidebar = ({
                   </Select>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="regen-fal-model-select" className="text-xs font-medium text-gray-700">Modèle FAL</Label>
-                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={currentSlideRegenerating || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
+                  <Label htmlFor="regen-fal-model-select" className="text-xs font-medium text-gray-700">Modèle image</Label>
+                  <Select value={selectedFalModel} onValueChange={(value) => { setSelectedFalModel(value as 'flux-dev' | 'gpt-image' | 'grok-imagine' | 'nano-banana'); setSelectedImageProvider('fal'); }} disabled={currentSlideRegenerating || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
                     <SelectTrigger id="regen-fal-model-select" className="h-9 bg-white">
-                      <SelectValue placeholder="Modèle FAL" />
+                      <SelectValue placeholder="Modèle image" />
                     </SelectTrigger>
                     <SelectContent>
                       {falModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
@@ -1518,10 +1525,10 @@ const StudioSidebar = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="fal-model-select" className="text-xs font-medium text-gray-700">Modèle FAL</Label>
-                  <Select value={selectedFalModel} onValueChange={(value) => setSelectedFalModel(value as 'flux-schnell' | 'flux-dev' | 'nano-banana')} disabled={videoSettingsLocked || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
+                  <Label htmlFor="fal-model-select" className="text-xs font-medium text-gray-700">Modèle image</Label>
+                  <Select value={selectedFalModel} onValueChange={(value) => { setSelectedFalModel(value as 'flux-dev' | 'gpt-image' | 'grok-imagine' | 'nano-banana'); setSelectedImageProvider('fal'); }} disabled={videoSettingsLocked || selectedImageProvider === 'local' || selectedImageProvider === 'lens'}>
                     <SelectTrigger id="fal-model-select" className="h-9 bg-white">
-                      <SelectValue placeholder="Modèle FAL" />
+                      <SelectValue placeholder="Modèle image" />
                     </SelectTrigger>
                     <SelectContent>
                       {falModelOptions.map(model => <SelectItem key={model.value} value={model.value}>{model.label}</SelectItem>)}
@@ -1556,7 +1563,7 @@ const StudioSidebar = ({
               </div>
 
               {selectedImageProvider === 'auto' && <p className="text-xs text-gray-500">
-                Auto essaie d’abord Flux2 local, puis le modèle FAL sélectionné si le local échoue.
+                Auto essaie d’abord Flux2 local, puis le modèle image sélectionné si le local échoue. Prix affichés = estimations par image.
               </p>}
 
               {selectedImageProvider === 'lens' && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
@@ -1564,7 +1571,7 @@ const StudioSidebar = ({
               </p>}
 
               {selectedSlideAnimationMode === 'loop_i2v' && <p className="text-xs text-gray-500">
-                Chaque image sera animée par FAL image-to-video en court clip, puis le clip sera répété pour remplir la durée de sa slide. Si l’animation échoue, la slide reste une image fixe.
+                Chaque image sera animée par FAL image-to-video en court clip, puis le clip sera répété pour remplir la durée de sa slide. Coût estimé : ~$0.28 par image animée. Si l’animation échoue, la slide reste une image fixe.
               </p>}
             </div>
 

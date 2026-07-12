@@ -48,25 +48,33 @@ PORT = 15005
 REQUEST_TIMEOUT = 300
 MAX_SOURCE_CHARS = 18000
 FAL_MODELS = {
-    "flux-schnell": {
-        "label": "FAL.ai FLUX Schnell",
-        "url": "https://fal.run/fal-ai/flux/schnell",
-        "kind": "flux",
-        "default_steps": 4,
-    },
     "flux-dev": {
         "label": "FAL.ai FLUX Dev",
         "url": "https://fal.run/fal-ai/flux/dev",
         "kind": "flux",
         "default_steps": 28,
+        "estimated_price": "~$0.025/image",
+    },
+    "gpt-image": {
+        "label": "GPT Image via FAL.ai",
+        "url": "https://fal.run/fal-ai/gpt-image-1",
+        "kind": "gpt_image_fal",
+        "estimated_price": "~$0.04/image",
+    },
+    "grok-imagine": {
+        "label": "Grok Imagine via FAL.ai",
+        "url": "https://fal.run/xai/grok-imagine-image",
+        "kind": "grok_imagine_fal",
+        "estimated_price": "~$0.03/image",
     },
     "nano-banana": {
         "label": "FAL.ai Nano Banana",
         "url": "https://fal.run/fal-ai/nano-banana",
         "kind": "nano_banana",
+        "estimated_price": "~$0.04/image",
     },
 }
-DEFAULT_FAL_MODEL = "flux-schnell"
+DEFAULT_FAL_MODEL = "gpt-image"
 FAL_IMAGE_TO_VIDEO_MODEL = os.environ.get(
     "FAL_IMAGE_TO_VIDEO_MODEL",
     "fal-ai/kling-video/v2.1/standard/image-to-video",
@@ -1257,11 +1265,19 @@ def generate_image_lens(prompt: str, aspect: str, style: str, index: int, steps:
 def normalize_fal_model(value: Any) -> str:
     model = str(value or DEFAULT_FAL_MODEL).strip().lower().replace("_", "-")
     aliases = {
-        "schnell": "flux-schnell",
-        "flux": "flux-schnell",
-        "flux-schnell": "flux-schnell",
+        # Legacy/old UI values: never use Schnell anymore; it tends to render unwanted text.
+        "schnell": "flux-dev",
+        "flux": "flux-dev",
+        "flux-schnell": "flux-dev",
         "flux-dev": "flux-dev",
         "dev": "flux-dev",
+        "gpt": "gpt-image",
+        "gpt-image": "gpt-image",
+        "gpt-image-1": "gpt-image",
+        "openai": "gpt-image",
+        "grok": "grok-imagine",
+        "grok-imagine": "grok-imagine",
+        "xai": "grok-imagine",
         "nanobanana": "nano-banana",
         "nano-banana": "nano-banana",
         "banana": "nano-banana",
@@ -1278,6 +1294,7 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: 
     model_key = normalize_fal_model(model)
     model_cfg = FAL_MODELS[model_key]
     model_label = str(model_cfg["label"])
+    logging.info("Selected image model key=%s label=%s endpoint=%s price=%s", model_key, model_label, model_cfg.get("url"), model_cfg.get("estimated_price", "unknown"))
 
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
     full_prompt = prompt
@@ -1288,42 +1305,62 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: 
     else:
         img_size = "portrait_16_9"
 
-    if model_cfg.get("kind") == "nano_banana":
+    kind = str(model_cfg.get("kind") or "")
+    if kind == "nano_banana":
         payload_dict = {
             "prompt": full_prompt,
             "num_images": 1,
             "output_format": "jpeg",
         }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Key {fal_key}",
+        }
+    elif kind in {"gpt_image_fal", "grok_imagine_fal"}:
+        payload_dict = {
+            "prompt": full_prompt,
+            "image_size": img_size,
+            "num_images": 1,
+            "output_format": "jpeg",
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Key {fal_key}",
+        }
     else:
         payload_dict = {
             "prompt": full_prompt,
             "image_size": img_size,
-            "num_inference_steps": int(steps or model_cfg.get("default_steps") or 4),
+            "num_inference_steps": int(steps or model_cfg.get("default_steps") or 28),
             "num_images": 1,
             "enable_safety_checker": True,
         }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Key {fal_key}",
+        }
     payload = json.dumps(payload_dict).encode()
-
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Key {fal_key}",
-    }
 
     try:
         req = urllib.request.Request(str(model_cfg["url"]), data=payload, headers=headers)
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode())
 
-        # FAL schnell returns: {"images": [{"url": "...", "width": ..., "height": ...}]}
         images = data.get("images", [])
-        if not images:
-            # Try alternate key (some models return "image" directly)
-            image_url = data.get("image", "")
+        if images:
+            first = images[0]
+            image_url = first.get("url", "") if isinstance(first, dict) else str(first)
+            if isinstance(first, dict) and first.get("b64_json"):
+                import base64
+                return base64.b64decode(first["b64_json"]), model_label
         else:
-            image_url = images[0].get("url", "")
+            image_url = data.get("image", "") or data.get("url", "")
+            if data.get("b64_json"):
+                import base64
+                return base64.b64decode(data["b64_json"]), model_label
 
         if not image_url:
-            logging.error("FAL: no image URL in response: %s", list(data.keys()))
+            logging.error("Image model returned no image URL: %s", list(data.keys()))
             return None, model_label
 
         img_req = urllib.request.Request(image_url)
@@ -1333,10 +1370,10 @@ def generate_image_fal(prompt: str, aspect: str, style: str, index: int, model: 
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")[:1000]
         logging.warning("%s image %d failed: HTTP %s %s", model_label, index, e.code, body)
-        return None, model_label
+        return None, f"{model_label} HTTP {e.code}: {body}"
     except Exception as e:
         logging.warning("%s image %d failed: %s", model_label, index, e)
-        return None, model_label
+        return None, f"{model_label}: {e}"
 
 
 def _extract_fal_video_url(data: Any) -> str:
@@ -1713,6 +1750,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
             img_path = work / f"slide_{i:04d}.jpg"
             provider = "Pillow"
             img_bytes = None
+            fal_error = ""
             provider_attempts = (
                 ["local", "fal"] if image_provider == "auto" else
                 ["lens"] if image_provider == "lens" else
@@ -1728,7 +1766,12 @@ def build_video(payload: dict[str, Any]) -> bytes:
                     provider = "ComfyUI Flux.2 Klein" if img_bytes else provider
                 elif attempt == "fal" and fal_key:
                     img_bytes, fal_label = generate_image_fal(prompt, aspect, style, i, model=image_model, steps=image_steps)
-                    provider = fal_label if img_bytes else provider
+                    if img_bytes:
+                        provider = fal_label
+                    else:
+                        fal_error = fal_label
+                elif attempt == "fal" and not fal_key:
+                    fal_error = "FAL_KEY missing"
                 if img_bytes:
                     break
 
@@ -1781,7 +1824,11 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 update_video_slides(notebook_id, slides)
                 continue
 
-            # Pillow fallback
+            # Pillow fallback only for local/auto/lens modes. If the user explicitly selected
+            # FAL.ai, a FAL failure must remain visible instead of silently producing a fake variant.
+            if image_provider == "fal":
+                detail = fal_error or "FAL image generation failed"
+                raise RuntimeError(f"FAL image generation failed for slide {i + 1}/{n}: {detail}; no fallback image created")
             draw_panel(img_path, aligned[i]["text"], style, aspect, i, n)
             images.append(img_path)
             preview_url = upload_preview_to_supabase(notebook_id, img_path, i + 1, n, prompt, aligned[i].get("text", ""))
@@ -2274,6 +2321,7 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
         selected_image_variant_id = str(next((variant.get("id") for variant in image_variants if variant.get("selected")), image_variants[0].get("id") or ""))
 
     selected_motion_variant_id = str(normalized.get("selected_motion_variant_id") or "")
+    transient_image_status = str(normalized.get("status") or "") in {"pending_regeneration", "regenerating", "regeneration_failed"}
     transient_motion_status = str(normalized.get("motion_status") or "") in {"generating", "failed", "upload_failed"}
     if not selected_motion_variant_id and motion_variants and not transient_motion_status:
         selected_motion_variant_id = str(next((variant.get("id") for variant in motion_variants if variant.get("selected")), motion_variants[0].get("id") or ""))
@@ -2303,7 +2351,13 @@ def _coerce_slide_variants(slide: dict[str, Any]) -> dict[str, Any]:
         normalized["image_provider"] = selected_image.get("image_provider", normalized.get("image_provider", ""))
         normalized["image_model"] = selected_image.get("image_model", normalized.get("image_model", ""))
         normalized["image_steps"] = selected_image.get("image_steps", normalized.get("image_steps", None))
-        normalized["status"] = selected_image.get("status", normalized.get("status", "ready"))
+        if transient_image_status:
+            normalized["status"] = str(slide.get("status") or normalized.get("status") or "regenerating")
+        else:
+            normalized["status"] = selected_image.get("status", normalized.get("status", "ready"))
+
+    if normalized.get("error_message"):
+        normalized["error_message"] = str(normalized.get("error_message") or "")
 
     if selected_motion:
         normalized["motion_status"] = selected_motion.get("status", normalized.get("motion_status", "not_requested"))
@@ -2810,11 +2864,12 @@ class Handler(BaseHTTPRequestHandler):
             while len(slides) <= index:
                 slides.append(_coerce_slide_variants({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": "", "image_variants": [], "motion_variants": []}))
             base_slide = _coerce_slide_variants(slides[index])
-            slides[index] = {**base_slide, "index": index, "description": stored_description, "status": "regenerating", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
+            slides[index] = {**base_slide, "index": index, "description": stored_description, "status": "regenerating", "error_message": "", "style": style, "aspect": aspect, "image_provider": image_provider, "image_model": image_model, "image_steps": image_steps}
             update_video_slides(notebook_id, slides)
 
             def _bg_regen():
                 provider = "Pillow"
+                fal_error = ""
                 try:
                     with tempfile.TemporaryDirectory(prefix="insightslm-slide-") as td:
                         work = Path(td)
@@ -2830,7 +2885,10 @@ class Handler(BaseHTTPRequestHandler):
                                 provider = "ComfyUI Flux.2 Klein" if img_bytes else provider
                             elif attempt == "fal":
                                 img_bytes, fal_label = generate_image_fal(image_prompt, aspect, style, index, model=image_model, steps=image_steps)
-                                provider = fal_label if img_bytes else provider
+                                if img_bytes:
+                                    provider = fal_label
+                                else:
+                                    fal_error = fal_label
                             if img_bytes:
                                 break
                         if img_bytes:
@@ -2839,6 +2897,9 @@ class Handler(BaseHTTPRequestHandler):
                             pil_img = pil_img.resize((target_w, target_h), Image.LANCZOS)
                             pil_img.save(img_path, "JPEG", quality=92)
                         else:
+                            if image_provider == "fal":
+                                detail = fal_error or "FAL image generation failed"
+                                raise RuntimeError(f"FAL image generation failed for slide {index + 1}: {detail}; no fallback image created")
                             draw_panel(img_path, visual_description, style, aspect, index, max(len(slides), index + 1))
                         new_variant_id = uuid.uuid4().hex
                         image_url, image_storage_path = upload_preview_variant_to_supabase(notebook_id, img_path, index + 1, max(len(slides), index + 1), new_variant_id)
@@ -2871,11 +2932,12 @@ class Handler(BaseHTTPRequestHandler):
                         "image_variants": updated_images,
                         "selected_image_variant_id": new_image_variant["id"],
                         "status": "ready",
+                        "error_message": "",
                     }
                     update_video_slides(notebook_id, slides)
-                except Exception:
+                except Exception as e:
                     logging.exception("immediate slide regeneration failed")
-                    slides[index] = {**base_slide, "status": "regeneration_failed"}
+                    slides[index] = {**base_slide, "status": "regeneration_failed", "error_message": str(e)}
                     update_video_slides(notebook_id, slides)
 
             threading.Thread(target=_bg_regen, daemon=True).start()

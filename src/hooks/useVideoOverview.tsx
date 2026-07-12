@@ -11,7 +11,7 @@ export interface GenerateVideoOverviewOptions {
   intervalSeconds?: number;
   imageSteps?: number;
   imageProvider?: 'auto' | 'lens' | 'local' | 'fal';
-  imageModel?: 'flux-schnell' | 'flux-dev' | 'nano-banana';
+  imageModel?: 'flux-dev' | 'gpt-image' | 'grok-imagine' | 'nano-banana';
   slideAnimationMode?: 'still' | 'loop_i2v';
   audioSource?: 'generated' | 'upload';
   importedAudioFile?: File | null;

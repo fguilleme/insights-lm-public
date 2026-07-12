@@ -22,7 +22,7 @@ const allowedAspects = new Set(['landscape', 'portrait'])
 const allowedIntervals = new Set([10, 20, 30])
 const allowedImageSteps = new Set([20, 32, 40])
 const allowedImageProviders = new Set(['auto', 'lens', 'local', 'fal'])
-const allowedFalImageModels = new Set(['flux-schnell', 'flux-dev', 'nano-banana'])
+const allowedFalImageModels = new Set(['flux-dev', 'gpt-image', 'grok-imagine', 'nano-banana'])
 const allowedSlideAnimationModes = new Set(['still', 'loop_i2v'])
 
 serve(async (req) => {
@@ -66,7 +66,7 @@ serve(async (req) => {
     const parsedImageSteps = Number(body.imageSteps)
     const imageSteps = allowedImageSteps.has(parsedImageSteps) ? parsedImageSteps : 32
     const imageProvider = allowedImageProviders.has(body.imageProvider) ? body.imageProvider : 'local'
-    const imageModel = allowedFalImageModels.has(body.imageModel) ? body.imageModel : 'flux-schnell'
+    const imageModel = allowedFalImageModels.has(body.imageModel) ? body.imageModel : 'gpt-image'
     const slideAnimationMode = allowedSlideAnimationModes.has(body.slideAnimationMode) ? body.slideAnimationMode : 'still'
     const audioSource = body.audioSource === 'upload' ? 'upload' : 'generated'
     const importedAudioPath = typeof body.audioPath === 'string' ? body.audioPath : ''
