@@ -68,6 +68,33 @@ const AddSourcesDialog = ({
     return !data || !activeStatuses.includes(data.processing_status);
   }, []);
 
+  const waitForSourcesCompleted = useCallback(async (sourceIds: string[], timeoutMs = 180000) => {
+    const deadline = Date.now() + timeoutMs;
+    const ids = sourceIds.filter(Boolean);
+    if (ids.length === 0) return [];
+
+    while (Date.now() < deadline) {
+      const { data, error } = await supabase
+        .from('sources')
+        .select('id, processing_status, content')
+        .in('id', ids);
+
+      if (error) throw error;
+
+      const rows = data || [];
+      const completed = rows.filter(source => source.processing_status === 'completed' && String(source.content || '').trim().length > 0);
+      const failed = rows.filter(source => ['failed', 'cancelled'].includes(source.processing_status));
+
+      if (completed.length + failed.length >= ids.length) {
+        return completed;
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+
+    throw new Error('Timed out waiting for sources to finish processing');
+  }, []);
+
   // Reset local processing state when dialog opens
   useEffect(() => {
     if (open) {
@@ -154,17 +181,13 @@ const AddSourcesDialog = ({
           sourceType: fileType
         });
 
+        await waitForSourcesCompleted([sourceId]);
+
         if (await isSourceInactive(sourceId)) {
           console.log('Skipping notebook generation because the source was cancelled or removed during processing:', sourceId);
           return;
         }
 
-        // Generate notebook content
-        await generateNotebookContentAsync({
-          notebookId,
-          filePath,
-          sourceType: fileType
-        });
         console.log('Document processing completed for:', sourceId);
       } catch (processingErreur) {
         console.error('Document processing failed:', processingErreur);
@@ -279,7 +302,7 @@ const AddSourcesDialog = ({
       const processingPromises = files.map((file, index) => processFileAsync(file, allCreatedSources[index].id, notebookId));
 
       // Don't await - let processing happen in background
-      Promise.allSettled(processingPromises).then(results => {
+      Promise.allSettled(processingPromises).then(async results => {
         const successful = results.filter(r => r.status === 'fulfilled').length;
         const failed = results.filter(r => r.status === 'rejected').length;
 
@@ -294,6 +317,19 @@ const AddSourcesDialog = ({
             description: `${failed} file${failed > 1 ? 's' : ''} had processing issues. Check the sources list for details.`,
             variant: "destructive"
           });
+        }
+
+        if (successful > 0) {
+          try {
+            await generateNotebookContentAsync({
+              notebookId,
+              sourceType: 'text',
+              aggregateSources: true
+            });
+            console.log('Notebook content generated from all processed sources:', successful);
+          } catch (generationError) {
+            console.error('Failed to generate aggregate notebook content:', generationError);
+          }
         }
       });
     } catch (error) {
@@ -345,6 +381,13 @@ const AddSourcesDialog = ({
       if (error) {
         throw error;
       }
+
+      await waitForSourcesCompleted([createdSource.id]);
+      await generateNotebookContentAsync({
+        notebookId,
+        sourceType: 'text',
+        aggregateSources: true
+      });
 
       toast({
         title: "Succès",
@@ -448,6 +491,13 @@ const AddSourcesDialog = ({
       if (error) {
         throw error;
       }
+
+      await waitForSourcesCompleted(activeSourceEntries.map(entry => entry.sourceId));
+      await generateNotebookContentAsync({
+        notebookId,
+        sourceType: 'text',
+        aggregateSources: true
+      });
 
       toast({
         title: "Succès",

@@ -3,11 +3,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
+import { useNotebookGeneration } from './useNotebookGeneration';
 
 export const useSourceDelete = () => {
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const { toast } = useToast();
+  const { generateNotebookContentAsync } = useNotebookGeneration();
 
   const deleteSource = useMutation({
     mutationFn: async (sourceId: string) => {
@@ -17,7 +19,7 @@ export const useSourceDelete = () => {
         // First, get the source details including file information
         const { data: source, error: fetchError } = await supabase
           .from('sources')
-          .select('id, title, file_path, type')
+          .select('id, notebook_id, title, file_path, type')
           .eq('id', sourceId)
           .single();
 
@@ -65,9 +67,35 @@ export const useSourceDelete = () => {
         throw error;
       }
     },
-    onSuccess: (deletedSource) => {
+    onSuccess: async (deletedSource) => {
       console.log('Delete mutation success, invalidating queries');
       queryClient.invalidateQueries({ queryKey: ['sources'] });
+      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+
+      if (deletedSource?.notebook_id) {
+        const { data: remainingSources, error: remainingError } = await supabase
+          .from('sources')
+          .select('id')
+          .eq('notebook_id', deletedSource.notebook_id)
+          .eq('processing_status', 'completed')
+          .not('content', 'is', null)
+          .limit(1);
+
+        if (remainingError) {
+          console.error('Unable to check remaining sources after deletion:', remainingError);
+        } else if ((remainingSources || []).length > 0) {
+          try {
+            await generateNotebookContentAsync({
+              notebookId: deletedSource.notebook_id,
+              sourceType: 'text',
+              aggregateSources: true
+            });
+          } catch (generationError) {
+            console.error('Failed to regenerate notebook content after source deletion:', generationError);
+          }
+        }
+      }
+
       toast({
         title: "Source deleted",
         description: `"${deletedSource?.title || 'Source'}" has been successfully deleted.`,

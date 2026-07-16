@@ -97,6 +97,42 @@ serve(async (req) => {
       )
     }
 
+    const { data: sources, error: sourcesError } = await supabase
+      .from('sources')
+      .select('id, title, display_name, content, processing_status, created_at')
+      .eq('notebook_id', notebookId)
+      .order('created_at', { ascending: true })
+
+    if (sourcesError) {
+      console.error('Sources lookup error before audio generation:', sourcesError)
+      return new Response(
+        JSON.stringify({ error: 'Failed to fetch notebook sources' }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const activeSources = (sources || []).filter((source: any) =>
+      ['pending', 'uploading', 'processing'].includes(source?.processing_status)
+    )
+    if (activeSources.length > 0) {
+      return new Response(
+        JSON.stringify({
+          error: `Sources still processing: ${activeSources.map((source: any) => source.display_name || source.title || source.id).join(', ')}`
+        }),
+        { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const completedSourcesWithContent = (sources || []).filter((source: any) =>
+      source?.processing_status === 'completed' && String(source?.content || '').trim().length > 0
+    )
+    if (completedSourcesWithContent.length === 0) {
+      return new Response(
+        JSON.stringify({ error: 'No completed source content available for audio generation' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Update notebook status to indicate audio generation has started.
     // n8n writes the final audio_overview_url directly to notebooks, so keep
     // the selected voice/duration here for the DB trigger that creates history.

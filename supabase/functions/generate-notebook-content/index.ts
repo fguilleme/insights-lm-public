@@ -41,7 +41,7 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, filePath, sourceType } = await req.json()
+    const { notebookId, filePath, sourceType, aggregateSources } = await req.json()
 
     if (!notebookId || !sourceType) {
       return new Response(
@@ -105,12 +105,150 @@ serve(async (req) => {
 
     console.log('Calling external web service...')
 
-    // Prepare payload based on source type
+    // Prepare payload based on source type.  For multi-source imports, do not
+    // regenerate the notebook title/description from the last completed file:
+    // synthesize from every completed source already stored for this notebook.
     let payload: any = {
+      notebookId,
       sourceType: sourceType
     };
 
-    if (filePath) {
+    if (aggregateSources) {
+      const { data: sources, error: sourcesError } = await supabaseClient
+        .from('sources')
+        .select('title, display_name, content, summary, processing_status, created_at')
+        .eq('notebook_id', notebookId)
+        .eq('processing_status', 'completed')
+        .order('created_at', { ascending: true })
+
+      if (sourcesError) {
+        console.error('Sources lookup error:', sourcesError)
+        await supabaseClient
+          .from('notebooks')
+          .update({ generation_status: 'failed' })
+          .eq('id', notebookId)
+
+        return new Response(
+          JSON.stringify({ error: 'Failed to fetch notebook sources' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const completedSources = (sources || [])
+        .map((source: any, index: number) => ({
+          title: source.display_name || source.title || `Source ${index + 1}`,
+          summary: String(source.summary || '').trim(),
+          content: String(source.content || '').trim(),
+        }))
+        .filter((source: any) => source.summary || source.content)
+
+      // The n8n title workflow only reads the beginning of extracted_text in
+      // some deployed versions. Put a balanced source inventory first, then
+      // add per-source excerpts so every source influences title/summary.
+      const sourceCount = Math.max(completedSources.length, 1)
+      const excerptBudget = Math.max(1200, Math.floor(24000 / sourceCount))
+      const sourceOverview = completedSources
+        .map((source: any, index: number) => {
+          const seed = source.summary || source.content.slice(0, 500)
+          return `${index + 1}. ${source.title}\n${seed.slice(0, 900)}`.trim()
+        })
+        .join('\n\n')
+      const sourceExcerpts = completedSources
+        .map((source: any, index: number) => {
+          const body = source.content.slice(0, excerptBudget)
+          return `# Source ${index + 1}: ${source.title}\n${body}`.trim()
+        })
+        .join('\n\n---\n\n')
+      const sourceText = `SYNTHÈSE À PARTIR DE TOUTES LES SOURCES DU NOTEBOOK.\nNombre de sources: ${completedSources.length}\n\nINVENTAIRE DES SOURCES:\n${sourceOverview}\n\nEXTRAITS ÉQUILIBRÉS PAR SOURCE:\n${sourceExcerpts}`.slice(0, 30000)
+
+      if (!sourceText.trim()) {
+        console.error('No completed source content available for aggregate notebook generation')
+        await supabaseClient
+          .from('notebooks')
+          .update({ generation_status: 'failed' })
+          .eq('id', notebookId)
+
+        return new Response(
+          JSON.stringify({ error: 'No completed source content available' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      // Robust local aggregate path: n8n's notebook-title workflow is async and
+      // has repeatedly returned empty/invalid LLM JSON, which overwrote useful
+      // notebook metadata with "Résumé du document". For source add/delete,
+      // update the notebook directly from all per-source titles/summaries so the
+      // result is deterministic and always reflects every completed source.
+      const titleParts = completedSources
+        .map((source: any) => source.title.replace(/\.pdf$/i, '').trim())
+        .filter(Boolean)
+        .slice(0, 3)
+      const aggregateTitle = completedSources.length === 1
+        ? titleParts[0]
+        : titleParts.length === 2
+          ? `${titleParts[0]} + ${titleParts[1]}`
+          : `${titleParts[0]} et ${completedSources.length - 1} autres sources`
+      const aggregateDescription = completedSources
+        .map((source: any, index: number) => {
+          const summary = source.summary || source.content.slice(0, 500)
+          return `Source ${index + 1} — ${source.title}: ${summary}`.replace(/\s+/g, ' ').trim()
+        })
+        .join(' ')
+        .slice(0, 1800)
+      const aggregateQuestions = completedSources.length > 1
+        ? [
+            'Que relient ces sources ?',
+            'Quels événements sont confirmés ?',
+            'Quelles dates faut-il retenir ?',
+            'Quels points restent à vérifier ?',
+            'Quelle progression raconte l’ensemble ?'
+          ]
+        : [
+            'Quel est le sujet principal ?',
+            'Quels sont les points clés ?',
+            'Que faut-il retenir ?',
+            'Quels exemples sont donnés ?',
+            'Quelle est la conclusion ?'
+          ]
+
+      const { error: aggregateUpdateError } = await supabaseClient
+        .from('notebooks')
+        .update({
+          title: aggregateTitle || 'Synthèse des sources',
+          description: aggregateDescription || null,
+          icon: '📓',
+          color: 'sky',
+          example_questions: aggregateQuestions,
+          generation_status: 'completed'
+        })
+        .eq('id', notebookId)
+
+      if (aggregateUpdateError) {
+        console.error('Aggregate notebook update error:', aggregateUpdateError)
+        return new Response(
+          JSON.stringify({ error: 'Failed to update aggregate notebook content' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          aggregateSources: true,
+          sourceCount: completedSources.length,
+          title: aggregateTitle,
+          description: aggregateDescription,
+          message: 'Notebook content generated from all completed sources'
+        }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+
+      payload = {
+        notebookId,
+        sourceType: 'text',
+        content: sourceText,
+      }
+    } else if (filePath) {
       // For file sources (PDF, audio) or URLs (website, YouTube)
       payload.filePath = filePath;
     } else {
@@ -157,6 +295,20 @@ serve(async (req) => {
 
     const generatedData = await response.json()
     console.log('Generated data:', generatedData)
+
+    // Some deployed n8n versions of "Generate Notebook Details" are async and
+    // update the notebooks row themselves. In that case n8n returns only this
+    // acknowledgement; do not mark the notebook failed for a valid async start.
+    if (generatedData?.message === 'Workflow was started') {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          async: true,
+          message: 'Notebook content generation workflow started'
+        }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
 
     // Parse the response format: object with output property
     let title, description, notebookIcon, backgroundColor, exampleQuestions;

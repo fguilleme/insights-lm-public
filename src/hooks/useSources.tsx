@@ -2,29 +2,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
-import { useNotebookGeneration } from './useNotebookGeneration';
 import { useEffect } from 'react';
 
 export const useSources = (notebookId?: string) => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const { generateNotebookContentAsync } = useNotebookGeneration();
 
-  const isSourceCancelledOrMissing = async (sourceId: string) => {
-    const { data, error } = await supabase
-      .from('sources')
-      .select('processing_status')
-      .eq('id', sourceId)
-      .maybeSingle();
-
-    if (error) {
-      console.warn('Unable to confirm source status before generation:', error);
-      return true;
-    }
-
-    const activeStatuses = ['pending', 'uploading', 'processing'];
-    return !data || !activeStatuses.includes(data.processing_status);
-  };
 
   const {
     data: sources = [],
@@ -161,54 +144,9 @@ export const useSources = (notebookId?: string) => {
     },
     onSuccess: async (newSource) => {
       console.log('Source added successfully:', newSource);
-      
-      // The Realtime subscription will handle updating the cache
-      // But we still check for first source to trigger generation
-      const currentSources = queryClient.getQueryData(['sources', notebookId]) as any[] || [];
-      const isFirstSource = currentSources.length === 0;
-      
-      if (isFirstSource && notebookId) {
-        console.log('This is the first source, checking notebook generation status...');
-        
-        // Check notebook generation status
-        const { data: notebook } = await supabase
-          .from('notebooks')
-          .select('generation_status')
-          .eq('id', notebookId)
-          .single();
-        
-        if (notebook?.generation_status === 'pending') {
-          const sourceCancelled = await isSourceCancelledOrMissing(newSource.id);
-          if (sourceCancelled) {
-            console.log('Skipping notebook generation because the source was cancelled or removed:', newSource.id);
-            return;
-          }
-
-          console.log('Triggering notebook content generation...');
-          
-          // Determine if we can trigger generation based on source type and available data
-          const canGenerate = 
-            (newSource.type === 'pdf' && newSource.file_path) ||
-            (newSource.type === 'text' && newSource.content) ||
-            (newSource.type === 'website' && newSource.url) ||
-            (newSource.type === 'youtube' && newSource.url) ||
-            (newSource.type === 'audio' && newSource.file_path);
-          
-          if (canGenerate) {
-            try {
-              await generateNotebookContentAsync({
-                notebookId,
-                filePath: newSource.file_path || newSource.url,
-                sourceType: newSource.type
-              });
-            } catch (error) {
-              console.error('Failed to generate notebook content:', error);
-            }
-          } else {
-            console.log('Source not ready for generation yet - missing required data');
-          }
-        }
-      }
+      // AddSourcesDialog owns notebook title/summary regeneration after sources
+      // have really finished processing. Triggering here races on first import
+      // and can generate from only one source.
     },
   });
 
@@ -240,39 +178,7 @@ export const useSources = (notebookId?: string) => {
         return;
       }
 
-      // If file_path was added and this is the first source, trigger generation
-      if (updatedSource.file_path && notebookId) {
-        const sourceCancelled = await isSourceCancelledOrMissing(updatedSource.id);
-        if (sourceCancelled) {
-          console.log('Skipping notebook generation because the source was cancelled or removed:', updatedSource.id);
-          return;
-        }
-
-        const currentSources = queryClient.getQueryData(['sources', notebookId]) as any[] || [];
-        const isFirstSource = currentSources.length === 1;
-        
-        if (isFirstSource) {
-          const { data: notebook } = await supabase
-            .from('notebooks')
-            .select('generation_status')
-            .eq('id', notebookId)
-            .single();
-          
-          if (notebook?.generation_status === 'pending') {
-            console.log('File path updated, triggering notebook content generation...');
-            
-            try {
-              await generateNotebookContentAsync({
-                notebookId,
-                filePath: updatedSource.file_path,
-                sourceType: updatedSource.type
-              });
-            } catch (error) {
-              console.error('Failed to generate notebook content:', error);
-            }
-          }
-        }
-      }
+      // Notebook title/summary regeneration is delayed until processing ends.
     },
   });
 

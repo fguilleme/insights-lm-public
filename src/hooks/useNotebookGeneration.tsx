@@ -8,10 +8,11 @@ export const useNotebookGeneration = () => {
   const { toast } = useToast();
 
   const generateNotebookContent = useMutation({
-    mutationFn: async ({ notebookId, filePath, sourceType }: { 
-      notebookId: string; 
+    mutationFn: async ({ notebookId, filePath, sourceType, aggregateSources }: {
+      notebookId: string;
       filePath?: string;
       sourceType: string;
+      aggregateSources?: boolean;
     }) => {
       console.log('Starting notebook content generation for:', notebookId, 'with source type:', sourceType);
       
@@ -19,7 +20,8 @@ export const useNotebookGeneration = () => {
         body: {
           notebookId,
           filePath,
-          sourceType
+          sourceType,
+          aggregateSources
         }
       });
 
