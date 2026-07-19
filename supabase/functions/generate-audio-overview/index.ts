@@ -58,9 +58,9 @@ serve(async (req) => {
     }
     const selectedVoice1 = pickVoice(speaker1Voice || voice, 'vivian')
     const selectedVoice2 = pickVoice(speaker2Voice, selectedVoice1 === 'serena' ? 'vivian' : 'serena')
-    let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
+    let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['qwen-tts-clone', 'f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
       ? {
-          engine: 'xtts-v2',
+          engine: voiceClone.engine === 'xtts-v2' || voiceClone.engine === 'f5-tts' ? voiceClone.engine : 'qwen-tts-clone',
           name: typeof voiceClone.name === 'string' ? voiceClone.name.slice(0, 80) : 'Voix clonée',
           sample_path: voiceClone.samplePath,
         }
@@ -125,7 +125,7 @@ serve(async (req) => {
       const sampleFile = (cloneFiles || []).find((file: any) => /^sample\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(file?.name || ''))
       if (sampleFile) {
         selectedVoiceClone = {
-          engine: 'xtts-v2',
+          engine: 'qwen-tts-clone',
           name: cloneId.slice(0, 80),
           sample_path: `${prefix}/${sampleFile.name}`,
         }
@@ -133,14 +133,6 @@ serve(async (req) => {
     }
 
     if (selectedVoiceClone) {
-      const clone1 = typeof selectedVoice1 === 'string' && selectedVoice1.startsWith('clone:')
-      const clone2 = typeof selectedVoice2 === 'string' && selectedVoice2.startsWith('clone:')
-      if (selectedSpeakerMode === 'two' && clone1 !== clone2) {
-        return new Response(
-          JSON.stringify({ error: 'Clone + voix fixe pas encore supporté : ça produit une seule voix. Choisis deux voix Qwen fixes, ou clone seul en narration.' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        )
-      }
       selectedTextModel = 'qwen3:8b-q4_K_M'
     }
 

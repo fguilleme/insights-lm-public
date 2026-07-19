@@ -730,7 +730,7 @@ const StudioSidebar = ({
     const voice1 = getVoiceLabel(entry.speaker_1_voice || entry.voice);
     const podcastTypeLabel = (entry as any).podcast_type === 'interview' ? 'Interview · ' : (entry as any).podcast_type === 'conversation' || entry.speaker_mode === 'two' ? 'Conversation · ' : '';
     const voice2 = entry.speaker_mode === 'two' ? getVoiceLabel(entry.speaker_2_voice) : null;
-    const cloneLabel = ['f5-tts', 'xtts-v2'].includes((entry as any).tts_engine) || (entry as any).voice_clone_name
+    const cloneLabel = ['qwen-tts-clone', 'f5-tts', 'xtts-v2'].includes((entry as any).tts_engine) || (entry as any).voice_clone_name
       ? `Clone · ${(entry as any).voice_clone_name || 'voix clonée'}`
       : null;
     const voices = cloneLabel || (voice2 && voice2 !== voice1 ? `${voice1 || 'Voix 1'} + ${voice2}` : voice1 || 'Voix inconnue');
@@ -860,10 +860,6 @@ const StudioSidebar = ({
     }
     const clone1 = selectedVoice1.startsWith('clone:');
     const clone2 = selectedVoice2.startsWith('clone:');
-    if (podcastType !== 'narration' && clone1 !== clone2) {
-      alert('Clone + voix fixe pas encore supporté : ça produit une seule voix. Choisis deux voix Qwen fixes (ex. Serena + Uncle Fu), ou clone seul en narration.');
-      return;
-    }
     if (notebookId) {
       generateAudioOverview({
         notebookId,
@@ -874,7 +870,7 @@ const StudioSidebar = ({
         textModel: selectedTextModel,
         durationMinutes: Number(selectedDuration),
         voiceClone: selectedCloneProfile ? {
-          engine: 'xtts-v2',
+          engine: 'qwen-tts-clone',
           name: selectedCloneProfile.name,
           samplePath: selectedCloneProfile.samplePath,
         } : undefined
