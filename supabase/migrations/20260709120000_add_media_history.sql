@@ -1,4 +1,21 @@
 -- Add media history columns for InsightsLM media versioning
+UPDATE storage.buckets
+SET allowed_mime_types = ARRAY[
+  'audio/mpeg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/x-aac',
+  'audio/x-mp4a-latm',
+  'audio/ogg',
+  'audio/flac',
+  'audio/x-flac'
+]
+WHERE id = 'audio';
+
 ALTER TABLE public.notebooks
   ADD COLUMN IF NOT EXISTS audio_overview_history jsonb NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS video_overview_history jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -105,6 +122,9 @@ BEGIN
     'podcast_type', pending->>'podcast_type',
     'speaker_1_voice', pending->>'speaker_1_voice',
     'speaker_2_voice', pending->>'speaker_2_voice',
+    'tts_engine', pending->>'tts_engine',
+    'voice_clone_name', pending->>'voice_clone_name',
+    'voice_clone_sample_path', pending->>'voice_clone_sample_path',
     'text_model', pending->>'text_model',
     'duration_minutes', CASE
       WHEN pending ? 'duration_minutes' THEN NULLIF(pending->>'duration_minutes', '')::numeric
@@ -155,3 +175,59 @@ SET audio_overview_history = deduped.cleaned_history
 FROM deduped
 WHERE target.id = deduped.id
   AND target.audio_overview_history IS DISTINCT FROM deduped.cleaned_history;
+-- Allow authenticated users to manage their own voice-clone reference samples
+-- under audio/<user_id>/voice-clones/<profile>/sample.<ext>.
+
+DROP POLICY IF EXISTS "Users can upload their own voice clone samples" ON storage.objects;
+CREATE POLICY "Users can upload their own voice clone samples"
+ON storage.objects
+FOR INSERT
+TO public
+WITH CHECK (
+  bucket_id = 'audio'
+  AND auth.role() = 'authenticated'
+  AND ((storage.foldername(name))[1])::uuid = auth.uid()
+  AND (storage.foldername(name))[2] = 'voice-clones'
+);
+
+DROP POLICY IF EXISTS "Users can view their own voice clone samples" ON storage.objects;
+CREATE POLICY "Users can view their own voice clone samples"
+ON storage.objects
+FOR SELECT
+TO public
+USING (
+  bucket_id = 'audio'
+  AND auth.role() = 'authenticated'
+  AND ((storage.foldername(name))[1])::uuid = auth.uid()
+  AND (storage.foldername(name))[2] = 'voice-clones'
+);
+
+DROP POLICY IF EXISTS "Users can update their own voice clone samples" ON storage.objects;
+CREATE POLICY "Users can update their own voice clone samples"
+ON storage.objects
+FOR UPDATE
+TO public
+USING (
+  bucket_id = 'audio'
+  AND auth.role() = 'authenticated'
+  AND ((storage.foldername(name))[1])::uuid = auth.uid()
+  AND (storage.foldername(name))[2] = 'voice-clones'
+)
+WITH CHECK (
+  bucket_id = 'audio'
+  AND auth.role() = 'authenticated'
+  AND ((storage.foldername(name))[1])::uuid = auth.uid()
+  AND (storage.foldername(name))[2] = 'voice-clones'
+);
+
+DROP POLICY IF EXISTS "Users can delete their own voice clone samples" ON storage.objects;
+CREATE POLICY "Users can delete their own voice clone samples"
+ON storage.objects
+FOR DELETE
+TO public
+USING (
+  bucket_id = 'audio'
+  AND auth.role() = 'authenticated'
+  AND ((storage.foldername(name))[1])::uuid = auth.uid()
+  AND (storage.foldername(name))[2] = 'voice-clones'
+);

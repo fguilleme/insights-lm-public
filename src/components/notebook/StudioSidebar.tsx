@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, ChangeEvent } from 'react';
+import React, { useState, useEffect, useMemo, useRef, ChangeEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -38,6 +38,9 @@ type AudioHistoryEntry = {
   speaker_2_voice?: string | null;
   speaker_1_label?: string | null;
   speaker_2_label?: string | null;
+  tts_engine?: string | null;
+  voice_clone_name?: string | null;
+  voice_clone_sample_path?: string | null;
   text_model?: string | null;
   duration_minutes?: number | null;
   attached_video?: {
@@ -275,7 +278,12 @@ const StudioSidebar = ({
   const [podcastType, setPodcastType] = useState<'narration' | 'conversation' | 'interview'>('narration');
   const [selectedVoice1, setSelectedVoice1] = useState('vivian');
   const [selectedVoice2, setSelectedVoice2] = useState('serena');
-  const [selectedTextModel, setSelectedTextModel] = useState('gemma4-uncensored:latest');
+  const [voiceCloneName, setVoiceCloneName] = useState('');
+  const [voiceCloneFile, setVoiceCloneFile] = useState<File | null>(null);
+  const [isCreatingVoiceClone, setIsCreatingVoiceClone] = useState(false);
+  const [voiceCloneProfile, setVoiceCloneProfile] = useState<{ id: string; name: string; samplePath: string; fileName: string } | null>(null);
+  const voiceCloneFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedTextModel, setSelectedTextModel] = useState('qwen3:8b-q4_K_M');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [customVideoStyle, setCustomVideoStyle] = useState('Calligraphy chinoises');
@@ -362,7 +370,11 @@ const StudioSidebar = ({
   const selectedAudioHistory = getSelectedAudioHistory(audioHistory);
   const hasValidAudio = notebook?.audio_overview_url && !checkAudioExpiry(notebook.audio_url_expires_at);
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
-  const currentStatus = generationStatus || notebook?.audio_overview_generation_status;
+  const notebookAudioStatus = notebook?.audio_overview_generation_status;
+  const currentStatus = notebookAudioStatus === 'failed' || notebookAudioStatus === 'completed'
+    ? notebookAudioStatus
+    : generationStatus || notebookAudioStatus;
+  const audioIsGenerating = currentStatus === 'generating' || (isGenerating && currentStatus !== 'failed' && currentStatus !== 'completed');
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
@@ -684,7 +696,7 @@ const StudioSidebar = ({
     setIsCreatingNote(false);
   };
 
-  const voiceOptions = [
+  const baseVoiceOptions = [
     { value: 'vivian', label: 'Vivian' },
     { value: 'serena', label: 'Serena' },
     { value: 'ryan', label: 'Ryan' },
@@ -696,6 +708,12 @@ const StudioSidebar = ({
     { value: 'dylan', label: 'Dylan' },
   ];
 
+  const voiceOptions = [
+    ...baseVoiceOptions,
+    ...(voiceCloneProfile ? [{ value: `clone:${voiceCloneProfile.id}`, label: `Clone · ${voiceCloneProfile.name}` }] : []),
+    { value: 'voice-cloning', label: 'Voice cloning…' },
+  ];
+
   const durationOptions = [
     { value: '2', label: 'Court (~2 min)' },
     { value: '5', label: '5 min' },
@@ -704,6 +722,7 @@ const StudioSidebar = ({
 
   const getVoiceLabel = (voice?: string | null) => {
     if (!voice) return null;
+    if (voice.startsWith('clone:')) return voiceCloneProfile?.name ? `Clone · ${voiceCloneProfile.name}` : 'Voix clonée';
     return voiceOptions.find(option => option.value === voice)?.label || voice;
   };
 
@@ -711,16 +730,18 @@ const StudioSidebar = ({
     const voice1 = getVoiceLabel(entry.speaker_1_voice || entry.voice);
     const podcastTypeLabel = (entry as any).podcast_type === 'interview' ? 'Interview · ' : (entry as any).podcast_type === 'conversation' || entry.speaker_mode === 'two' ? 'Conversation · ' : '';
     const voice2 = entry.speaker_mode === 'two' ? getVoiceLabel(entry.speaker_2_voice) : null;
-    const voices = voice2 && voice2 !== voice1 ? `${voice1 || 'Voix 1'} + ${voice2}` : voice1 || 'Voix inconnue';
+    const cloneLabel = ['f5-tts', 'xtts-v2'].includes((entry as any).tts_engine) || (entry as any).voice_clone_name
+      ? `Clone · ${(entry as any).voice_clone_name || 'voix clonée'}`
+      : null;
+    const voices = cloneLabel || (voice2 && voice2 !== voice1 ? `${voice1 || 'Voix 1'} + ${voice2}` : voice1 || 'Voix inconnue');
     return `${podcastTypeLabel}${voices}${entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}`;
   };
 
   const textModelOptions = [
-    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — défaut' },
+    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — défaut rapide' },
+    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — lourd/lent' },
     { value: 'qwythos:9b-q4', label: 'Qwythos 9B' },
     { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
-    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — rapide' },
-
     { value: 'brianmatzelle/qwen3-coder-heretic:30b', label: 'Qwen3 Coder 30B — lourd' },
   ];
 
@@ -772,14 +793,77 @@ const StudioSidebar = ({
     { value: 'loop_i2v', label: 'Image→vidéo FAL 5s (~$0.28/image animée)' },
   ];
 
+  const selectedCloneVoice = [selectedVoice1, selectedVoice2].find(voice => voice.startsWith('clone:'));
+  const selectedCloneProfile = selectedCloneVoice && voiceCloneProfile && selectedCloneVoice === `clone:${voiceCloneProfile.id}` ? voiceCloneProfile : null;
+
   useEffect(() => {
-    if (podcastType !== 'narration' && selectedVoice2 === selectedVoice1) {
+    if (podcastType !== 'narration' && selectedVoice2 === selectedVoice1 && selectedVoice1 !== 'voice-cloning') {
       const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
       if (fallback) setSelectedVoice2(fallback);
     }
   }, [podcastType, selectedVoice1, selectedVoice2]);
 
+  useEffect(() => {
+    if ((selectedVoice1.startsWith('clone:') || selectedVoice2.startsWith('clone:') || selectedVoice1 === 'voice-cloning' || selectedVoice2 === 'voice-cloning') && selectedDuration === '12') {
+      setSelectedDuration('5');
+    }
+  }, [selectedVoice1, selectedVoice2, selectedDuration]);
+
+  const handleCreateVoiceClone = async () => {
+    if (!voiceCloneName.trim()) {
+      alert('Donne un nom à la voix clonée.');
+      return;
+    }
+    if (!voiceCloneFile) {
+      alert('Importe un fichier audio WAV, MP3, M4A, OGG ou FLAC.');
+      return;
+    }
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user) {
+      alert('Utilisateur non authentifié.');
+      return;
+    }
+    setIsCreatingVoiceClone(true);
+    try {
+      const safeName = voiceCloneName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'voice-clone';
+      const ext = (voiceCloneFile.name.split('.').pop() || 'wav').toLowerCase();
+      const id = `${safeName}-${Date.now()}`;
+      const samplePath = `${authData.user.id}/voice-clones/${id}/sample.${ext}`;
+      const { error: uploadError } = await supabase.storage.from('audio').upload(samplePath, voiceCloneFile, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: voiceCloneFile.type || 'audio/wav',
+      });
+      if (uploadError) throw uploadError;
+      const profile = { id, name: voiceCloneName.trim(), samplePath, fileName: voiceCloneFile.name };
+      setVoiceCloneProfile(profile);
+      if (selectedVoice1 === 'voice-cloning') setSelectedVoice1(`clone:${id}`);
+      if (selectedVoice2 === 'voice-cloning') setSelectedVoice2(`clone:${id}`);
+      setVoiceCloneFile(null);
+      if (voiceCloneFileInputRef.current) voiceCloneFileInputRef.current.value = '';
+    } catch (error) {
+      console.error('Voice clone creation failed', error);
+      alert('Impossible de créer cette voix clonée.');
+    } finally {
+      setIsCreatingVoiceClone(false);
+    }
+  };
+
   const handleGénérerAudio = () => {
+    if (selectedVoice1 === 'voice-cloning' || selectedVoice2 === 'voice-cloning') {
+      alert('Clique d’abord sur Create pour créer la voix clonée.');
+      return;
+    }
+    if ((selectedVoice1.startsWith('clone:') || selectedVoice2.startsWith('clone:')) && !selectedCloneProfile) {
+      alert('Profil de voix clonée introuvable. Recrée la voix clonée.');
+      return;
+    }
+    const clone1 = selectedVoice1.startsWith('clone:');
+    const clone2 = selectedVoice2.startsWith('clone:');
+    if (podcastType !== 'narration' && clone1 !== clone2) {
+      alert('Clone + voix fixe pas encore supporté : ça produit une seule voix. Choisis deux voix Qwen fixes (ex. Serena + Uncle Fu), ou clone seul en narration.');
+      return;
+    }
     if (notebookId) {
       generateAudioOverview({
         notebookId,
@@ -788,13 +872,26 @@ const StudioSidebar = ({
         speaker1Voice: selectedVoice1,
         speaker2Voice: selectedVoice2,
         textModel: selectedTextModel,
-        durationMinutes: Number(selectedDuration)
+        durationMinutes: Number(selectedDuration),
+        voiceClone: selectedCloneProfile ? {
+          engine: 'xtts-v2',
+          name: selectedCloneProfile.name,
+          samplePath: selectedCloneProfile.samplePath,
+        } : undefined
       });
       setAudioError(false);
     }
   };
 
   const handlePreviewVoice = async (voice: string) => {
+    if (voice === 'voice-cloning') {
+      alert('Crée d’abord la voix clonée.');
+      return;
+    }
+    if (voice.startsWith('clone:')) {
+      alert('Preview de voix clonée disponible dès que le moteur XTTS-v2 local est installé sur le port 15006.');
+      return;
+    }
     setPreviewingVoice(voice);
     try {
       const res = await fetch('/tts-api/v1/audio/speech', {
@@ -1000,7 +1097,7 @@ const StudioSidebar = ({
       };
     }
     
-    if (currentStatus === 'generating' || isGenerating) {
+    if (audioIsGenerating) {
       return {
         icon: <Loader2 className="h-4 w-4 animate-spin text-blue-600" />,
         text: "Génération de l’audio...",
@@ -1105,8 +1202,8 @@ const StudioSidebar = ({
                   <h4 className="text-sm font-medium text-gray-900">Créer un nouvel audio</h4>
                   <p className="text-[11px] text-gray-500 truncate">Voix, durée et modèle du script</p>
                 </div>
-                <Button size="sm" onClick={handleGénérerAudio} disabled={isGenerating || currentStatus === 'generating' || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 shrink-0 text-white bg-slate-900 hover:bg-slate-800">
-                  {isGenerating || currentStatus === 'generating' ? <>
+                <Button size="sm" onClick={handleGénérerAudio} disabled={audioIsGenerating || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 shrink-0 text-white bg-slate-900 hover:bg-slate-800">
+                  {audioIsGenerating ? <>
                       <Loader2 className="h-4 w-4 mr-1 animate-spin" />
                       Génération...
                     </> : 'Générer'}
@@ -1133,7 +1230,7 @@ const StudioSidebar = ({
                     const nextType = value as 'narration' | 'conversation' | 'interview';
                     setPodcastType(nextType);
                     setSpeakerMode(nextType === 'narration' ? 'one' : 'two');
-                  }} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                  }} disabled={!hasProcessedSource || audioIsGenerating || isAutoRefreshing}>
                     <SelectTrigger id="audio-podcast-type" className="h-8 bg-white text-xs">
                       <SelectValue placeholder="Type" />
                     </SelectTrigger>
@@ -1146,7 +1243,7 @@ const StudioSidebar = ({
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="audio-duration-select" className="text-[11px] font-medium text-gray-700">Durée</Label>
-                  <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                  <Select value={selectedDuration} onValueChange={setSelectedDuration} disabled={!hasProcessedSource || audioIsGenerating || isAutoRefreshing}>
                     <SelectTrigger id="audio-duration-select" className="h-8 bg-white text-xs">
                       <SelectValue placeholder="Durée" />
                     </SelectTrigger>
@@ -1157,7 +1254,7 @@ const StudioSidebar = ({
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="audio-text-model-select" className="text-[11px] font-medium text-gray-700">Modèle</Label>
-                  <Select value={selectedTextModel} onValueChange={setSelectedTextModel} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                  <Select value={selectedTextModel} onValueChange={setSelectedTextModel} disabled={!hasProcessedSource || audioIsGenerating || isAutoRefreshing}>
                     <SelectTrigger id="audio-text-model-select" className="h-8 bg-white text-xs">
                       <SelectValue placeholder="Modèle" />
                     </SelectTrigger>
@@ -1172,7 +1269,7 @@ const StudioSidebar = ({
                 <div className="space-y-1">
                   <Label htmlFor="audio-voice-1-select" className="text-[11px] font-medium text-gray-700">{podcastType === 'interview' ? 'Intervieweur' : podcastType === 'conversation' ? 'Voix 1' : 'Voix'}</Label>
                   <div className="flex gap-1.5">
-                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                    <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || audioIsGenerating || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-1-select" className="h-8 bg-white text-xs">
                         <SelectValue placeholder="Voix" />
                       </SelectTrigger>
@@ -1189,7 +1286,7 @@ const StudioSidebar = ({
                 {podcastType !== 'narration' && <div className="space-y-1">
                   <Label htmlFor="audio-voice-2-select" className="text-[11px] font-medium text-gray-700">{podcastType === 'interview' ? 'Auteur invité' : 'Voix 2'}</Label>
                   <div className="flex gap-1.5">
-                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                    <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || audioIsGenerating || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-2-select" className="h-8 bg-white text-xs">
                         <SelectValue placeholder="Voix 2" />
                       </SelectTrigger>
@@ -1203,6 +1300,41 @@ const StudioSidebar = ({
                   </div>
                 </div>}
               </div>
+
+              {(selectedVoice1 === 'voice-cloning' || selectedVoice2 === 'voice-cloning') && <div className="mt-2 rounded-md border border-dashed border-slate-300 bg-slate-50 p-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900">Voice cloning</p>
+                    <p className="text-[11px] text-slate-600">Moteur choisi : XTTS-v2. Meilleure intelligibilité française, plus lent que Qwen-TTS ; extrait conseillé 10–20 s clair, durée limitée à 5 min.</p>
+                  </div>
+                  {voiceCloneProfile && <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">{voiceCloneProfile.name}</span>}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                  <input
+                    value={voiceCloneName}
+                    onChange={(event) => setVoiceCloneName(event.target.value)}
+                    placeholder="Nom de la voix"
+                    disabled={isCreatingVoiceClone || audioIsGenerating}
+                    className="h-8 rounded-md border border-gray-200 bg-white px-2 text-xs text-gray-800"
+                  />
+                  <Button type="button" size="sm" variant="outline" className="h-8" onClick={() => voiceCloneFileInputRef.current?.click()} disabled={isCreatingVoiceClone || audioIsGenerating}>
+                    Importer audio
+                  </Button>
+                </div>
+                <input
+                  ref={voiceCloneFileInputRef}
+                  type="file"
+                  accept="audio/wav,audio/x-wav,audio/mpeg,audio/mp3,audio/mp4,audio/m4a,audio/x-m4a,audio/ogg,audio/flac,.wav,.mp3,.m4a,.ogg,.flac"
+                  className="hidden"
+                  onChange={(event) => setVoiceCloneFile(event.target.files?.[0] || null)}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <p className="min-w-0 truncate text-[11px] text-slate-600">{voiceCloneFile ? voiceCloneFile.name : 'Formats : wav, mp3, m4a, ogg, flac'}</p>
+                  <Button type="button" size="sm" className="h-8 bg-slate-900 text-white hover:bg-slate-800" onClick={handleCreateVoiceClone} disabled={isCreatingVoiceClone || !voiceCloneFile || !voiceCloneName.trim()}>
+                    {isCreatingVoiceClone ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" />Create...</> : 'Create'}
+                  </Button>
+                </div>
+              </div>}
             </Card>
 
             {audioHistory.length > 0 && <div className="mt-2 rounded-md border border-gray-200 bg-white p-1.5 sm:p-2 space-y-1">

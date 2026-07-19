@@ -43,7 +43,7 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, voice, durationMinutes, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel } = await req.json()
+    const { notebookId, voice, durationMinutes, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, voiceClone } = await req.json()
     const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
     const selectedPodcastType = ['narration', 'conversation', 'interview'].includes(String(podcastType))
       ? String(podcastType)
@@ -51,10 +51,20 @@ serve(async (req) => {
         ? 'conversation'
         : 'narration'
     const selectedSpeakerMode = selectedPodcastType === 'narration' ? 'one' : 'two'
-    const pickVoice = (candidate: unknown, fallback: string) =>
-      typeof candidate === 'string' && allowedVoices.has(candidate) ? candidate : fallback
+    const pickVoice = (candidate: unknown, fallback: string) => {
+      if (typeof candidate !== 'string') return fallback
+      if (candidate.startsWith('clone:')) return candidate
+      return allowedVoices.has(candidate) ? candidate : fallback
+    }
     const selectedVoice1 = pickVoice(speaker1Voice || voice, 'vivian')
     const selectedVoice2 = pickVoice(speaker2Voice, selectedVoice1 === 'serena' ? 'vivian' : 'serena')
+    let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
+      ? {
+          engine: 'xtts-v2',
+          name: typeof voiceClone.name === 'string' ? voiceClone.name.slice(0, 80) : 'Voix clonée',
+          sample_path: voiceClone.samplePath,
+        }
+      : null
     const allowedDurations = new Set([2, 5, 12])
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
@@ -65,9 +75,9 @@ serve(async (req) => {
       'gemma4-uncensored:latest',
       'brianmatzelle/qwen3-coder-heretic:30b',
     ])
-    const selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
+    let selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
       ? textModel
-      : 'gemma4-uncensored:latest'
+      : 'qwen3:8b-q4_K_M'
     
     if (!notebookId) {
       return new Response(
@@ -100,6 +110,38 @@ serve(async (req) => {
         JSON.stringify({ error: 'Forbidden - you do not own this notebook' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
+    }
+
+    const cloneVoice = [selectedVoice1, selectedVoice2].find((v) => typeof v === 'string' && v.startsWith('clone:'))
+    if (!selectedVoiceClone && cloneVoice) {
+      const cloneId = cloneVoice.slice('clone:'.length)
+      const prefix = `${user.id}/voice-clones/${cloneId}`
+      const { data: cloneFiles, error: cloneListError } = await supabase.storage
+        .from('audio')
+        .list(prefix, { limit: 20 })
+      if (cloneListError) {
+        console.error('Voice clone sample lookup failed:', cloneListError)
+      }
+      const sampleFile = (cloneFiles || []).find((file: any) => /^sample\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(file?.name || ''))
+      if (sampleFile) {
+        selectedVoiceClone = {
+          engine: 'xtts-v2',
+          name: cloneId.slice(0, 80),
+          sample_path: `${prefix}/${sampleFile.name}`,
+        }
+      }
+    }
+
+    if (selectedVoiceClone) {
+      const clone1 = typeof selectedVoice1 === 'string' && selectedVoice1.startsWith('clone:')
+      const clone2 = typeof selectedVoice2 === 'string' && selectedVoice2.startsWith('clone:')
+      if (selectedSpeakerMode === 'two' && clone1 !== clone2) {
+        return new Response(
+          JSON.stringify({ error: 'Clone + voix fixe pas encore supporté : ça produit une seule voix. Choisis deux voix Qwen fixes, ou clone seul en narration.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      selectedTextModel = 'qwen3:8b-q4_K_M'
     }
 
     const { data: sources, error: sourcesError } = await supabase
@@ -147,6 +189,9 @@ serve(async (req) => {
       podcast_type: selectedPodcastType,
       speaker_1_voice: selectedVoice1,
       speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
+      tts_engine: selectedVoiceClone ? selectedVoiceClone.engine : 'qwen-tts',
+      voice_clone_name: selectedVoiceClone?.name,
+      voice_clone_sample_path: selectedVoiceClone?.sample_path,
       text_model: selectedTextModel,
       duration_minutes: selectedDurationMinutes,
       requested_at: new Date().toISOString(),
@@ -199,6 +244,9 @@ serve(async (req) => {
               speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
               speaker_1_label: selectedPodcastType === 'interview' ? 'Intervieweur' : selectedSpeakerMode === 'two' ? 'Locuteur 1' : 'Narrateur',
               speaker_2_label: selectedPodcastType === 'interview' ? 'Auteur invité' : 'Locuteur 2',
+              tts_engine: selectedVoiceClone ? selectedVoiceClone.engine : 'qwen-tts',
+              voice_clone_name: selectedVoiceClone?.name,
+              voice_clone_sample_path: selectedVoiceClone?.sample_path,
               text_model: selectedTextModel,
               duration_minutes: selectedDurationMinutes,
               callback_url: `${supabaseUrl}/functions/v1/audio-generation-callback`

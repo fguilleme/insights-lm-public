@@ -14,6 +14,11 @@ export interface GenerateAudioOverviewOptions {
   // Backwards compatibility with older callers.
   voice?: string;
   durationMinutes?: number;
+  voiceClone?: {
+    engine: 'xtts-v2';
+    name: string;
+    samplePath: string;
+  };
 }
 
 export const useAudioOverview = (notebookId?: string) => {
@@ -68,7 +73,7 @@ export const useAudioOverview = (notebookId?: string) => {
   }, [notebookId, toast, queryClient]);
 
   const generateAudioOverview = useMutation({
-    mutationFn: async ({ notebookId, voice, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, durationMinutes }: GenerateAudioOverviewOptions) => {
+    mutationFn: async ({ notebookId, voice, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, durationMinutes, voiceClone }: GenerateAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
       
@@ -81,7 +86,8 @@ export const useAudioOverview = (notebookId?: string) => {
           speaker1Voice,
           speaker2Voice,
           textModel,
-          durationMinutes
+          durationMinutes,
+          voiceClone
         }
       });
 
