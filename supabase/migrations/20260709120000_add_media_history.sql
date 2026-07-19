@@ -102,6 +102,7 @@ BEGIN
     'audio_path', NULL,
     'voice', COALESCE(pending->>'voice', pending->>'speaker_1_voice'),
     'speaker_mode', pending->>'speaker_mode',
+    'podcast_type', pending->>'podcast_type',
     'speaker_1_voice', pending->>'speaker_1_voice',
     'speaker_2_voice', pending->>'speaker_2_voice',
     'text_model', pending->>'text_model',

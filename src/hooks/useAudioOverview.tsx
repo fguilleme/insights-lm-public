@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 export interface GenerateAudioOverviewOptions {
   notebookId: string;
   speakerMode?: 'one' | 'two';
+  podcastType?: 'narration' | 'conversation' | 'interview';
   speaker1Voice?: string;
   speaker2Voice?: string;
   textModel?: string;
@@ -67,7 +68,7 @@ export const useAudioOverview = (notebookId?: string) => {
   }, [notebookId, toast, queryClient]);
 
   const generateAudioOverview = useMutation({
-    mutationFn: async ({ notebookId, voice, speakerMode, speaker1Voice, speaker2Voice, textModel, durationMinutes }: GenerateAudioOverviewOptions) => {
+    mutationFn: async ({ notebookId, voice, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, durationMinutes }: GenerateAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
       
@@ -76,6 +77,7 @@ export const useAudioOverview = (notebookId?: string) => {
           notebookId,
           voice,
           speakerMode,
+          podcastType,
           speaker1Voice,
           speaker2Voice,
           textModel,

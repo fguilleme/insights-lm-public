@@ -43,9 +43,14 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, voice, durationMinutes, speakerMode, speaker1Voice, speaker2Voice, textModel } = await req.json()
+    const { notebookId, voice, durationMinutes, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel } = await req.json()
     const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
-    const selectedSpeakerMode = speakerMode === 'two' ? 'two' : 'one'
+    const selectedPodcastType = ['narration', 'conversation', 'interview'].includes(String(podcastType))
+      ? String(podcastType)
+      : speakerMode === 'two'
+        ? 'conversation'
+        : 'narration'
+    const selectedSpeakerMode = selectedPodcastType === 'narration' ? 'one' : 'two'
     const pickVoice = (candidate: unknown, fallback: string) =>
       typeof candidate === 'string' && allowedVoices.has(candidate) ? candidate : fallback
     const selectedVoice1 = pickVoice(speaker1Voice || voice, 'vivian')
@@ -62,7 +67,7 @@ serve(async (req) => {
     ])
     const selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
       ? textModel
-      : 'qwythos:9b-q4'
+      : 'gemma4-uncensored:latest'
     
     if (!notebookId) {
       return new Response(
@@ -139,6 +144,7 @@ serve(async (req) => {
     const pendingAudioOverview = {
       voice: selectedVoice1,
       speaker_mode: selectedSpeakerMode,
+      podcast_type: selectedPodcastType,
       speaker_1_voice: selectedVoice1,
       speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
       text_model: selectedTextModel,
@@ -171,7 +177,7 @@ serve(async (req) => {
       )
     }
 
-    console.log('Starting audio overview generation for notebook:', notebookId, 'with mode:', selectedSpeakerMode, 'voices:', selectedVoice1, selectedVoice2, 'text model:', selectedTextModel, 'and duration:', selectedDurationMinutes)
+    console.log('Starting audio overview generation for notebook:', notebookId, 'with podcast type:', selectedPodcastType, 'mode:', selectedSpeakerMode, 'voices:', selectedVoice1, selectedVoice2, 'text model:', selectedTextModel, 'and duration:', selectedDurationMinutes)
 
     // Start the background task without awaiting
     EdgeRuntime.waitUntil(
@@ -188,10 +194,11 @@ serve(async (req) => {
               notebook_id: notebookId,
               voice: selectedVoice1,
               speaker_mode: selectedSpeakerMode,
+              podcast_type: selectedPodcastType,
               speaker_1_voice: selectedVoice1,
               speaker_2_voice: selectedSpeakerMode === 'two' ? selectedVoice2 : selectedVoice1,
-              speaker_1_label: selectedSpeakerMode === 'two' ? 'Locuteur 1' : 'Narrateur',
-              speaker_2_label: 'Locuteur 2',
+              speaker_1_label: selectedPodcastType === 'interview' ? 'Intervieweur' : selectedSpeakerMode === 'two' ? 'Locuteur 1' : 'Narrateur',
+              speaker_2_label: selectedPodcastType === 'interview' ? 'Auteur invité' : 'Locuteur 2',
               text_model: selectedTextModel,
               duration_minutes: selectedDurationMinutes,
               callback_url: `${supabaseUrl}/functions/v1/audio-generation-callback`

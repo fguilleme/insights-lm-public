@@ -33,6 +33,7 @@ type AudioHistoryEntry = {
   audio_path?: string | null;
   voice?: string | null;
   speaker_mode?: string | null;
+  podcast_type?: string | null;
   speaker_1_voice?: string | null;
   speaker_2_voice?: string | null;
   speaker_1_label?: string | null;
@@ -130,6 +131,7 @@ const normalizeAudioHistory = (value: unknown): AudioHistoryEntry[] => {
         audio_path: entry.audio_path || null,
         voice: entry.voice || null,
         speaker_mode: entry.speaker_mode || null,
+        podcast_type: entry.podcast_type || null,
         speaker_1_voice: entry.speaker_1_voice || null,
         speaker_2_voice: entry.speaker_2_voice || null,
         speaker_1_label: entry.speaker_1_label || null,
@@ -270,9 +272,10 @@ const StudioSidebar = ({
   const [isCreatingNote, setIsCreatingNote] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const [speakerMode, setSpeakerMode] = useState<'one' | 'two'>('one');
+  const [podcastType, setPodcastType] = useState<'narration' | 'conversation' | 'interview'>('narration');
   const [selectedVoice1, setSelectedVoice1] = useState('vivian');
   const [selectedVoice2, setSelectedVoice2] = useState('serena');
-  const [selectedTextModel, setSelectedTextModel] = useState('qwythos:9b-q4');
+  const [selectedTextModel, setSelectedTextModel] = useState('gemma4-uncensored:latest');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [customVideoStyle, setCustomVideoStyle] = useState('Calligraphy chinoises');
@@ -706,16 +709,18 @@ const StudioSidebar = ({
 
   const getAudioHistoryLabel = (entry: AudioHistoryEntry) => {
     const voice1 = getVoiceLabel(entry.speaker_1_voice || entry.voice);
+    const podcastTypeLabel = (entry as any).podcast_type === 'interview' ? 'Interview · ' : (entry as any).podcast_type === 'conversation' || entry.speaker_mode === 'two' ? 'Conversation · ' : '';
     const voice2 = entry.speaker_mode === 'two' ? getVoiceLabel(entry.speaker_2_voice) : null;
     const voices = voice2 && voice2 !== voice1 ? `${voice1 || 'Voix 1'} + ${voice2}` : voice1 || 'Voix inconnue';
-    return `${voices}${entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}`;
+    return `${podcastTypeLabel}${voices}${entry.duration_minutes ? ` · ${entry.duration_minutes} min` : ''}`;
   };
 
   const textModelOptions = [
-    { value: 'qwythos:9b-q4', label: 'Qwythos 9B — défaut' },
+    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — défaut' },
+    { value: 'qwythos:9b-q4', label: 'Qwythos 9B' },
     { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
     { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — rapide' },
-    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — alternatif' },
+
     { value: 'brianmatzelle/qwen3-coder-heretic:30b', label: 'Qwen3 Coder 30B — lourd' },
   ];
 
@@ -768,17 +773,18 @@ const StudioSidebar = ({
   ];
 
   useEffect(() => {
-    if (speakerMode === 'two' && selectedVoice2 === selectedVoice1) {
+    if (podcastType !== 'narration' && selectedVoice2 === selectedVoice1) {
       const fallback = voiceOptions.find(voice => voice.value !== selectedVoice1)?.value;
       if (fallback) setSelectedVoice2(fallback);
     }
-  }, [speakerMode, selectedVoice1, selectedVoice2]);
+  }, [podcastType, selectedVoice1, selectedVoice2]);
 
   const handleGénérerAudio = () => {
     if (notebookId) {
       generateAudioOverview({
         notebookId,
-        speakerMode,
+        speakerMode: podcastType === 'narration' ? 'one' : 'two',
+        podcastType,
         speaker1Voice: selectedVoice1,
         speaker2Voice: selectedVoice2,
         textModel: selectedTextModel,
@@ -1084,7 +1090,7 @@ const StudioSidebar = ({
 
           {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing && <AudioPlayer
               audioUrl={notebook.audio_overview_url} 
-              title={speakerMode === 'two' ? 'Conversation à deux voix' : 'Narration à une voix'} 
+              title={podcastType === 'interview' ? 'Interview' : podcastType === 'conversation' ? 'Conversation à deux voix' : 'Narration à une voix'}
               notebookId={notebookId} 
               expiresAt={notebook.audio_url_expires_at} 
               onError={handleAudioError} 
@@ -1122,14 +1128,19 @@ const StudioSidebar = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 mb-2">
                 <div className="space-y-1">
-                  <Label htmlFor="audio-speaker-mode" className="text-[11px] font-medium text-gray-700">Locuteurs</Label>
-                  <Select value={speakerMode} onValueChange={(value) => setSpeakerMode(value as 'one' | 'two')} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
-                    <SelectTrigger id="audio-speaker-mode" className="h-8 bg-white text-xs">
-                      <SelectValue placeholder="Locuteurs" />
+                  <Label htmlFor="audio-podcast-type" className="text-[11px] font-medium text-gray-700">Type</Label>
+                  <Select value={podcastType} onValueChange={(value) => {
+                    const nextType = value as 'narration' | 'conversation' | 'interview';
+                    setPodcastType(nextType);
+                    setSpeakerMode(nextType === 'narration' ? 'one' : 'two');
+                  }} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
+                    <SelectTrigger id="audio-podcast-type" className="h-8 bg-white text-xs">
+                      <SelectValue placeholder="Type" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="one">1 locuteur</SelectItem>
-                      <SelectItem value="two">2 locuteurs</SelectItem>
+                      <SelectItem value="narration">Narration</SelectItem>
+                      <SelectItem value="conversation">Conversation</SelectItem>
+                      <SelectItem value="interview">Interview</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1157,9 +1168,9 @@ const StudioSidebar = ({
                 </div>
               </div>
 
-              <div className={`grid gap-1.5 sm:gap-2 ${speakerMode === 'two' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+              <div className={`grid gap-1.5 sm:gap-2 ${podcastType !== 'narration' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
                 <div className="space-y-1">
-                  <Label htmlFor="audio-voice-1-select" className="text-[11px] font-medium text-gray-700">{speakerMode === 'two' ? 'Voix 1' : 'Voix'}</Label>
+                  <Label htmlFor="audio-voice-1-select" className="text-[11px] font-medium text-gray-700">{podcastType === 'interview' ? 'Intervieweur' : podcastType === 'conversation' ? 'Voix 1' : 'Voix'}</Label>
                   <div className="flex gap-1.5">
                     <Select value={selectedVoice1} onValueChange={setSelectedVoice1} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-1-select" className="h-8 bg-white text-xs">
@@ -1175,8 +1186,8 @@ const StudioSidebar = ({
                   </div>
                 </div>
 
-                {speakerMode === 'two' && <div className="space-y-1">
-                  <Label htmlFor="audio-voice-2-select" className="text-[11px] font-medium text-gray-700">Voix 2</Label>
+                {podcastType !== 'narration' && <div className="space-y-1">
+                  <Label htmlFor="audio-voice-2-select" className="text-[11px] font-medium text-gray-700">{podcastType === 'interview' ? 'Auteur invité' : 'Voix 2'}</Label>
                   <div className="flex gap-1.5">
                     <Select value={selectedVoice2} onValueChange={setSelectedVoice2} disabled={!hasProcessedSource || isGenerating || currentStatus === 'generating' || isAutoRefreshing}>
                       <SelectTrigger id="audio-voice-2-select" className="h-8 bg-white text-xs">
