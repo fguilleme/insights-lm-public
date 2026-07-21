@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Card } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -280,6 +281,7 @@ const StudioSidebar = ({
   const [selectedVoice2, setSelectedVoice2] = useState('serena');
   const [voiceCloneName, setVoiceCloneName] = useState('');
   const [voiceCloneFile, setVoiceCloneFile] = useState<File | null>(null);
+  const [useFishVoiceClone, setUseFishVoiceClone] = useState(false);
   const [isCreatingVoiceClone, setIsCreatingVoiceClone] = useState(false);
   const [voiceCloneProfile, setVoiceCloneProfile] = useState<{ id: string; name: string; samplePath: string; fileName: string } | null>(null);
   const voiceCloneFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -371,10 +373,24 @@ const StudioSidebar = ({
   const hasValidAudio = notebook?.audio_overview_url && !checkAudioExpiry(notebook.audio_url_expires_at);
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const notebookAudioStatus = notebook?.audio_overview_generation_status;
-  const currentStatus = notebookAudioStatus === 'failed' || notebookAudioStatus === 'completed'
-    ? notebookAudioStatus
-    : generationStatus || notebookAudioStatus;
+  const hasSelectedCompletedAudio = Boolean(
+    selectedAudioHistory?.audio_url &&
+    (selectedAudioHistory.status || 'completed') === 'completed'
+  );
+  const currentStatus = notebookAudioStatus === 'generating'
+    && notebook?.audio_overview_url
+    && hasSelectedCompletedAudio
+    ? 'completed'
+    : notebookAudioStatus === 'failed' || notebookAudioStatus === 'completed'
+      ? notebookAudioStatus
+      : generationStatus || notebookAudioStatus;
   const audioIsGenerating = currentStatus === 'generating' || (isGenerating && currentStatus !== 'failed' && currentStatus !== 'completed');
+  const audioGenerationUpdatedAt = notebook?.updated_at ? new Date(notebook.updated_at).getTime() : null;
+  const audioGenerationAgeMs = audioGenerationUpdatedAt === null ? null : Date.now() - audioGenerationUpdatedAt;
+  const isStaleAudioGeneration = notebookAudioStatus === 'generating'
+    && audioGenerationUpdatedAt !== null
+    && audioGenerationAgeMs !== null
+    && audioGenerationAgeMs > 20 * 60 * 1000;
   const currentVideoStatus = videoGenerationStatus || notebook?.video_overview_generation_status;
   const currentVideoProgress = videoProgress || notebook?.video_overview_progress;
   const canGenerateVideo = videoAudioSource === 'upload' ? Boolean(importedVideoAudioFile) : Boolean(hasValidAudio);
@@ -418,6 +434,34 @@ const StudioSidebar = ({
   
   // Check if at least one source has been successfully processed
   const hasProcessedSource = sources?.some(source => source.processing_status === 'completed') || false;
+
+  // Recover from orphaned audio generations. Edge function/webhook can mark the
+  // notebook as generating, then the downstream n8n/TTS chain may die without a
+  // final realtime update. On reload that DB flag keeps the Studio controls
+  // disabled forever, so fail it open after a conservative timeout. If a previous
+  // completed audio URL/history exists, keep it usable and restore completed.
+  useEffect(() => {
+    if (!notebookId || !isStaleAudioGeneration) return;
+    let cancelled = false;
+    (async () => {
+      const nextStatus = notebook?.audio_overview_url && hasSelectedCompletedAudio ? 'completed' : 'failed';
+      const { error } = await supabase
+        .from('notebooks')
+        .update({ audio_overview_generation_status: nextStatus } as any)
+        .eq('id', notebookId)
+        .eq('audio_overview_generation_status', 'generating');
+      if (cancelled) return;
+      if (error) {
+        console.error('Failed to clear stale audio generation state', error);
+        return;
+      }
+      setAudioError(nextStatus === 'failed');
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [notebookId, isStaleAudioGeneration, notebook?.audio_overview_url, hasSelectedCompletedAudio, queryClient]);
 
   // Auto-refresh expired URLs
   useEffect(() => {
@@ -858,8 +902,6 @@ const StudioSidebar = ({
       alert('Profil de voix clonée introuvable. Recrée la voix clonée.');
       return;
     }
-    const clone1 = selectedVoice1.startsWith('clone:');
-    const clone2 = selectedVoice2.startsWith('clone:');
     if (notebookId) {
       generateAudioOverview({
         notebookId,
@@ -870,7 +912,7 @@ const StudioSidebar = ({
         textModel: selectedTextModel,
         durationMinutes: Number(selectedDuration),
         voiceClone: selectedCloneProfile ? {
-          engine: 'qwen-tts-clone',
+          engine: useFishVoiceClone ? 'fish-speech-local' : 'qwen-tts-clone',
           name: selectedCloneProfile.name,
           samplePath: selectedCloneProfile.samplePath,
         } : undefined
@@ -885,7 +927,7 @@ const StudioSidebar = ({
       return;
     }
     if (voice.startsWith('clone:')) {
-      alert('Preview de voix clonée disponible dès que le moteur XTTS-v2 local est installé sur le port 15006.');
+      alert(`Preview de voix clonée non encore câblée ici. Génération utilisera ${useFishVoiceClone ? 'Fish Audio local' : 'Qwen clone'}.`);
       return;
     }
     setPreviewingVoice(voice);
@@ -950,6 +992,22 @@ const StudioSidebar = ({
   const handleAudioRéessayer = () => {
     // Regenerate the audio overview
     handleGénérerAudio();
+  };
+
+  const handleResetAudioGeneration = async () => {
+    if (!notebookId) return;
+    const nextStatus = notebook?.audio_overview_url || hasSelectedCompletedAudio ? 'completed' : 'failed';
+    const { error } = await supabase
+      .from('notebooks')
+      .update({ audio_overview_generation_status: nextStatus } as any)
+      .eq('id', notebookId);
+    if (error) {
+      console.error('Audio generation reset failed', error);
+      alert('Impossible de réinitialiser la génération audio.');
+      return;
+    }
+    setAudioError(nextStatus === 'failed');
+    await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
   };
 
   const handleAudioDeleted = () => {
@@ -1198,12 +1256,17 @@ const StudioSidebar = ({
                   <h4 className="text-sm font-medium text-gray-900">Créer un nouvel audio</h4>
                   <p className="text-[11px] text-gray-500 truncate">Voix, durée et modèle du script</p>
                 </div>
-                <Button size="sm" onClick={handleGénérerAudio} disabled={audioIsGenerating || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 shrink-0 text-white bg-slate-900 hover:bg-slate-800">
-                  {audioIsGenerating ? <>
-                      <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-                      Génération...
-                    </> : 'Générer'}
-                </Button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {notebookAudioStatus === 'generating' && <Button type="button" size="sm" variant="outline" onClick={handleResetAudioGeneration} className="h-8 px-2 text-amber-700 border-amber-300 hover:bg-amber-50" title="Débloquer une génération audio restée coincée">
+                    <XCircle className="h-4 w-4 mr-1" />Reset
+                  </Button>}
+                  <Button size="sm" onClick={handleGénérerAudio} disabled={audioIsGenerating || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 text-white bg-slate-900 hover:bg-slate-800">
+                    {audioIsGenerating ? <>
+                        <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                        Génération...
+                      </> : 'Générer'}
+                  </Button>
+                </div>
               </div>
 
               {getStatusDisplay() && <div className="flex items-center gap-2 mb-2 px-2 py-1 rounded-md bg-slate-50">
@@ -1301,7 +1364,7 @@ const StudioSidebar = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-medium text-slate-900">Voice cloning</p>
-                    <p className="text-[11px] text-slate-600">Moteur choisi : XTTS-v2. Meilleure intelligibilité française, plus lent que Qwen-TTS ; extrait conseillé 10–20 s clair, durée limitée à 5 min.</p>
+                    <p className="text-[11px] text-slate-600">Choisis Qwen clone ou Fish Audio local. Fish est meilleur mais beaucoup plus lent/lourd ; extrait conseillé 10–20 s clair, durée limitée à 5 min.</p>
                   </div>
                   {voiceCloneProfile && <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">{voiceCloneProfile.name}</span>}
                 </div>
@@ -1324,6 +1387,19 @@ const StudioSidebar = ({
                   className="hidden"
                   onChange={(event) => setVoiceCloneFile(event.target.files?.[0] || null)}
                 />
+                <div className="flex items-start gap-2 rounded border border-slate-200 bg-white px-2 py-1.5">
+                  <Checkbox
+                    id="voice-clone-fish-engine"
+                    checked={useFishVoiceClone}
+                    onCheckedChange={(checked) => setUseFishVoiceClone(checked === true)}
+                    disabled={isCreatingVoiceClone || audioIsGenerating}
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0">
+                    <Label htmlFor="voice-clone-fish-engine" className="cursor-pointer text-[11px] font-medium text-slate-800">Utiliser Fish Audio local</Label>
+                    <p className="text-[10px] text-slate-500">Décoché = Qwen clone. Fish est meilleur mais très lent/lourd ; texte automatiquement découpé et plafonné.</p>
+                  </div>
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <p className="min-w-0 truncate text-[11px] text-slate-600">{voiceCloneFile ? voiceCloneFile.name : 'Formats : wav, mp3, m4a, ogg, flac'}</p>
                   <Button type="button" size="sm" className="h-8 bg-slate-900 text-white hover:bg-slate-800" onClick={handleCreateVoiceClone} disabled={isCreatingVoiceClone || !voiceCloneFile || !voiceCloneName.trim()}>

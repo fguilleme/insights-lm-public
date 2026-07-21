@@ -15,7 +15,7 @@ export interface GenerateAudioOverviewOptions {
   voice?: string;
   durationMinutes?: number;
   voiceClone?: {
-    engine: 'qwen-tts-clone' | 'xtts-v2' | 'f5-tts';
+    engine: 'qwen-tts-clone' | 'fish-speech-local' | 'xtts-v2' | 'f5-tts';
     name: string;
     samplePath: string;
   };

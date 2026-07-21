@@ -58,9 +58,9 @@ serve(async (req) => {
     }
     const selectedVoice1 = pickVoice(speaker1Voice || voice, 'vivian')
     const selectedVoice2 = pickVoice(speaker2Voice, selectedVoice1 === 'serena' ? 'vivian' : 'serena')
-    let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['qwen-tts-clone', 'f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
+    let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['qwen-tts-clone', 'fish-speech-local', 'f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
       ? {
-          engine: voiceClone.engine === 'xtts-v2' || voiceClone.engine === 'f5-tts' ? voiceClone.engine : 'qwen-tts-clone',
+          engine: ['fish-speech-local', 'xtts-v2', 'f5-tts'].includes(voiceClone.engine) ? voiceClone.engine : 'qwen-tts-clone',
           name: typeof voiceClone.name === 'string' ? voiceClone.name.slice(0, 80) : 'Voix clonée',
           sample_path: voiceClone.samplePath,
         }
