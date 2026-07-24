@@ -180,47 +180,37 @@ serve(async (req) => {
       seed: 42,
     }
 
-    const ttsUrl = Deno.env.get('TTS_PROXY_URL') || 'http://192.168.1.36:15004/v1/audio/speech'
-    const ttsResponse = await fetch(ttsUrl, {
+    // Revoice can take >100s with local clone engines. Supabase Edge workers are
+    // killed by their wall-clock supervisor before long TTS responses arrive,
+    // which makes the TTS proxy log BrokenPipe after it successfully generated
+    // the WAV. Dispatch to a local async worker and return immediately.
+    const workerUrl = Deno.env.get('REVOICE_WORKER_URL') || 'http://192.168.1.36:15012/revoice'
+    const workerAuth = Deno.env.get('REVOICE_WORKER_AUTH') || Deno.env.get('NOTEBOOK_GENERATION_AUTH') || ''
+    const workerResponse = await fetch(workerUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(workerAuth ? { Authorization: workerAuth } : {}),
+      },
+      body: JSON.stringify({
+        notebook_id: notebookId,
+        pending: pendingAudioOverview,
+        payload,
+      }),
     })
-    if (!ttsResponse.ok) {
-      const errorText = await ttsResponse.text()
+    if (!workerResponse.ok) {
+      const errorText = await workerResponse.text()
       await supabase.from('notebooks').update({ audio_overview_generation_status: 'failed', audio_overview_pending: null } as any).eq('id', notebookId)
-      return jsonResponse({ error: `TTS failed: ${errorText.slice(0, 1000)}` }, 502)
+      return jsonResponse({ error: `Revoice worker failed: ${errorText.slice(0, 1000)}` }, 502)
     }
 
-    const audioBytes = new Uint8Array(await ttsResponse.arrayBuffer())
-    const audioPath = `${notebookId}/revoice-${Date.now()}-${crypto.randomUUID()}.wav`
-    const { error: uploadError } = await supabase.storage.from('audio').upload(audioPath, audioBytes, {
-      contentType: 'audio/wav',
-      upsert: false,
+    const workerResult = await workerResponse.json().catch(() => ({}))
+    return jsonResponse({
+      success: true,
+      message: 'Revoice generation started',
+      status: 'generating',
+      jobId: workerResult.job_id || null,
     })
-    if (uploadError) {
-      await supabase.from('notebooks').update({ audio_overview_generation_status: 'failed', audio_overview_pending: null } as any).eq('id', notebookId)
-      return jsonResponse({ error: `Upload failed: ${uploadError.message}` }, 500)
-    }
-
-    const { data: signed, error: signError } = await supabase.storage.from('audio').createSignedUrl(audioPath, 86400)
-    if (signError || !signed?.signedUrl) {
-      await supabase.from('notebooks').update({ audio_overview_generation_status: 'failed', audio_overview_pending: null } as any).eq('id', notebookId)
-      return jsonResponse({ error: `Signed URL failed: ${signError?.message || 'unknown'}` }, 500)
-    }
-
-    const expiresAt = new Date(Date.now() + 86400 * 1000).toISOString()
-    const audioUrl = publicSignedUrl(signed.signedUrl, supabaseUrl)
-    const finalPending = { ...pendingAudioOverview, audio_path: audioPath }
-    const { error: updateError } = await supabase.from('notebooks').update({
-      audio_overview_pending: finalPending,
-      audio_overview_url: audioUrl,
-      audio_url_expires_at: expiresAt,
-      audio_overview_generation_status: 'completed',
-    } as any).eq('id', notebookId)
-    if (updateError) return jsonResponse({ error: `Notebook update failed: ${updateError.message}` }, 500)
-
-    return jsonResponse({ success: true, audioUrl, audioPath, expiresAt })
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to revoice audio'
     console.error('revoice-audio-overview error:', error)
