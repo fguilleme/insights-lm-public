@@ -115,14 +115,15 @@ serve(async (req) => {
       const samplePath = await recoverCloneSamplePath(supabase, user.id, cloneVoice)
       if (!samplePath) return jsonResponse({ error: `Missing voice clone sample for ${cloneVoice}` }, 400)
       voiceClone = {
-        engine: 'qwen-tts-clone',
+        engine: 'fish-speech-local',
         name: cloneVoice.slice('clone:'.length),
         samplePath,
       }
     }
 
-    const requestedEngine = String(voiceClone?.engine || body.tts_engine || '').toLowerCase()
-    const cloneEngine = ['fish-speech-local', 'fish-audio', 'fish'].includes(requestedEngine) ? 'fish-speech-local' : 'qwen-tts-clone'
+    // Qwen clone is experimental on this French local pipeline and can produce noise-like WAVs.
+    // Route all cloned Revoice requests to Fish.
+    const cloneEngine = 'fish-speech-local'
     const hasClone = Boolean(cloneVoice && voiceClone?.samplePath)
     const ttsEngine = hasClone ? cloneEngine : 'qwen-tts'
 
