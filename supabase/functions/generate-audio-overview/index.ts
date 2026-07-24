@@ -60,7 +60,7 @@ serve(async (req) => {
     const selectedVoice2 = pickVoice(speaker2Voice, selectedVoice1 === 'serena' ? 'vivian' : 'serena')
     let selectedVoiceClone = voiceClone && typeof voiceClone === 'object' && ['qwen-tts-clone', 'fish-speech-local', 'f5-tts', 'xtts-v2'].includes(voiceClone.engine) && typeof voiceClone.samplePath === 'string'
       ? {
-          engine: 'fish-speech-local',
+          engine: ['fish-speech-local', 'fish-audio', 'fish', 'fish-speech'].includes(String(voiceClone.engine).toLowerCase()) ? 'fish-speech-local' : 'qwen-tts-clone',
           name: typeof voiceClone.name === 'string' ? voiceClone.name.slice(0, 80) : 'Voix clonée',
           sample_path: voiceClone.samplePath,
         }
@@ -125,7 +125,7 @@ serve(async (req) => {
       const sampleFile = (cloneFiles || []).find((file: any) => /^sample\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(file?.name || ''))
       if (sampleFile) {
         selectedVoiceClone = {
-          engine: 'fish-speech-local',
+          engine: 'qwen-tts-clone',
           name: cloneId.slice(0, 80),
           sample_path: `${prefix}/${sampleFile.name}`,
         }
