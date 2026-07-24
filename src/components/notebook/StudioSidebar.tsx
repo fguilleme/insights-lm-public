@@ -24,6 +24,39 @@ interface StudioSidebarProps {
   onCitationClick?: (citation: Citation) => void;
 }
 
+type VoiceCloneProfile = {
+  id: string;
+  name: string;
+  samplePath: string;
+  fileName: string;
+  userId?: string | null;
+  updatedAt?: string;
+};
+
+const VOICE_CLONES_STORAGE_KEY = 'insightslm.voiceClones.v1';
+
+const normalizeCloneName = (name: string) => name.trim().toLowerCase();
+
+const slugifyCloneName = (name: string) =>
+  name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'voice-clone';
+
+const loadStoredVoiceClones = (): VoiceCloneProfile[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(VOICE_CLONES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(profile => profile && typeof profile.id === 'string' && typeof profile.name === 'string' && typeof profile.samplePath === 'string');
+  } catch {
+    return [];
+  }
+};
+
+const saveStoredVoiceClones = (profiles: VoiceCloneProfile[]) => {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(VOICE_CLONES_STORAGE_KEY, JSON.stringify(profiles));
+};
+
 type AudioHistoryEntry = {
   id: string;
   selected?: boolean;
@@ -283,7 +316,7 @@ const StudioSidebar = ({
   const [voiceCloneFile, setVoiceCloneFile] = useState<File | null>(null);
   const [useFishVoiceClone, setUseFishVoiceClone] = useState(false);
   const [isCreatingVoiceClone, setIsCreatingVoiceClone] = useState(false);
-  const [voiceCloneProfile, setVoiceCloneProfile] = useState<{ id: string; name: string; samplePath: string; fileName: string } | null>(null);
+  const [voiceCloneProfiles, setVoiceCloneProfiles] = useState<VoiceCloneProfile[]>(() => loadStoredVoiceClones());
   const voiceCloneFileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedTextModel, setSelectedTextModel] = useState('qwen3:8b-q4_K_M');
   const [selectedDuration, setSelectedDuration] = useState('2');
@@ -305,6 +338,7 @@ const StudioSidebar = ({
   const [isRegeneratingSlide, setIsRegeneratingSlide] = useState(false);
   const [isRemixingVideo, setIsRemixingVideo] = useState(false);
   const [isResettingVideo, setIsResettingVideo] = useState(false);
+  const [isResettingAudio, setIsResettingAudio] = useState(false);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const {
     notes,
@@ -447,7 +481,7 @@ const StudioSidebar = ({
       const nextStatus = notebook?.audio_overview_url && hasSelectedCompletedAudio ? 'completed' : 'failed';
       const { error } = await supabase
         .from('notebooks')
-        .update({ audio_overview_generation_status: nextStatus } as any)
+        .update({ audio_overview_generation_status: nextStatus, audio_overview_pending: null } as any)
         .eq('id', notebookId)
         .eq('audio_overview_generation_status', 'generating');
       if (cancelled) return;
@@ -754,19 +788,29 @@ const StudioSidebar = ({
 
   const voiceOptions = [
     ...baseVoiceOptions,
-    ...(voiceCloneProfile ? [{ value: `clone:${voiceCloneProfile.id}`, label: `Clone · ${voiceCloneProfile.name}` }] : []),
+    ...voiceCloneProfiles.map(profile => ({ value: `clone:${profile.id}`, label: `Clone · ${profile.name}` })),
     { value: 'voice-cloning', label: 'Voice cloning…' },
   ];
 
   const durationOptions = [
     { value: '2', label: 'Court (~2 min)' },
+    { value: '3', label: '3 min' },
     { value: '5', label: '5 min' },
     { value: '12', label: '12 min' },
   ];
 
+  const getCloneProfileByVoice = (voice?: string | null) => {
+    if (!voice?.startsWith('clone:')) return null;
+    const cloneId = voice.slice('clone:'.length);
+    return voiceCloneProfiles.find(profile => profile.id === cloneId) || null;
+  };
+
   const getVoiceLabel = (voice?: string | null) => {
     if (!voice) return null;
-    if (voice.startsWith('clone:')) return voiceCloneProfile?.name ? `Clone · ${voiceCloneProfile.name}` : 'Voix clonée';
+    if (voice.startsWith('clone:')) {
+      const profile = getCloneProfileByVoice(voice);
+      return profile?.name ? `Clone · ${profile.name}` : 'Voix clonée';
+    }
     return voiceOptions.find(option => option.value === voice)?.label || voice;
   };
 
@@ -838,7 +882,7 @@ const StudioSidebar = ({
   ];
 
   const selectedCloneVoice = [selectedVoice1, selectedVoice2].find(voice => voice.startsWith('clone:'));
-  const selectedCloneProfile = selectedCloneVoice && voiceCloneProfile && selectedCloneVoice === `clone:${voiceCloneProfile.id}` ? voiceCloneProfile : null;
+  const selectedCloneProfile = getCloneProfileByVoice(selectedCloneVoice || null);
 
   useEffect(() => {
     if (podcastType !== 'narration' && selectedVoice2 === selectedVoice1 && selectedVoice1 !== 'voice-cloning') {
@@ -869,9 +913,10 @@ const StudioSidebar = ({
     }
     setIsCreatingVoiceClone(true);
     try {
-      const safeName = voiceCloneName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'voice-clone';
+      const cloneName = voiceCloneName.trim();
+      const safeName = slugifyCloneName(cloneName);
       const ext = (voiceCloneFile.name.split('.').pop() || 'wav').toLowerCase();
-      const id = `${safeName}-${Date.now()}`;
+      const id = safeName;
       const samplePath = `${authData.user.id}/voice-clones/${id}/sample.${ext}`;
       const { error: uploadError } = await supabase.storage.from('audio').upload(samplePath, voiceCloneFile, {
         cacheControl: '3600',
@@ -879,10 +924,24 @@ const StudioSidebar = ({
         contentType: voiceCloneFile.type || 'audio/wav',
       });
       if (uploadError) throw uploadError;
-      const profile = { id, name: voiceCloneName.trim(), samplePath, fileName: voiceCloneFile.name };
-      setVoiceCloneProfile(profile);
-      if (selectedVoice1 === 'voice-cloning') setSelectedVoice1(`clone:${id}`);
-      if (selectedVoice2 === 'voice-cloning') setSelectedVoice2(`clone:${id}`);
+      const profile: VoiceCloneProfile = {
+        id,
+        name: cloneName,
+        samplePath,
+        fileName: voiceCloneFile.name,
+        userId: authData.user.id,
+        updatedAt: new Date().toISOString(),
+      };
+      const sameName = normalizeCloneName(cloneName);
+      const nextProfiles = [
+        profile,
+        ...voiceCloneProfiles.filter(existing => normalizeCloneName(existing.name) !== sameName && existing.id !== id),
+      ];
+      setVoiceCloneProfiles(nextProfiles);
+      saveStoredVoiceClones(nextProfiles);
+      if (selectedVoice1 === 'voice-cloning' || getCloneProfileByVoice(selectedVoice1)?.id === id) setSelectedVoice1(`clone:${id}`);
+      if (selectedVoice2 === 'voice-cloning' || getCloneProfileByVoice(selectedVoice2)?.id === id) setSelectedVoice2(`clone:${id}`);
+      setVoiceCloneName(cloneName);
       setVoiceCloneFile(null);
       if (voiceCloneFileInputRef.current) voiceCloneFileInputRef.current.value = '';
     } catch (error) {
@@ -990,24 +1049,57 @@ const StudioSidebar = ({
   };
 
   const handleAudioRéessayer = () => {
-    // Regenerate the audio overview
-    handleGénérerAudio();
+    setAudioError(false);
+    if (notebookId) {
+      refreshAudioUrl(notebookId);
+    }
   };
 
   const handleResetAudioGeneration = async () => {
     if (!notebookId) return;
-    const nextStatus = notebook?.audio_overview_url || hasSelectedCompletedAudio ? 'completed' : 'failed';
-    const { error } = await supabase
-      .from('notebooks')
-      .update({ audio_overview_generation_status: nextStatus } as any)
-      .eq('id', notebookId);
-    if (error) {
-      console.error('Audio generation reset failed', error);
-      alert('Impossible de réinitialiser la génération audio.');
-      return;
+    const isCancelling = notebookAudioStatus === 'generating' || audioIsGenerating;
+    const ok = window.confirm(
+      isCancelling
+        ? 'Annuler la génération audio en cours et débloquer la page ? Le job n8n/TTS en cours peut échouer côté serveur, mais la page sera remise dans un état réessayable.'
+        : 'Réinitialiser l’état de génération audio ?'
+    );
+    if (!ok) return;
+
+    setIsResettingAudio(true);
+    try {
+      if (isCancelling) {
+        try {
+          const res = await fetch('/video-api/v1/audio/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ notebook_id: notebookId }),
+          });
+          if (!res.ok) {
+            console.warn('Audio cancel endpoint failed; falling back to DB reset', await res.text());
+          }
+        } catch (error) {
+          console.warn('Audio cancel endpoint unavailable; falling back to DB reset', error);
+        }
+      }
+      const nextStatus = notebook?.audio_overview_url || hasSelectedCompletedAudio ? 'completed' : 'failed';
+      const patch: Record<string, unknown> = {
+        audio_overview_generation_status: nextStatus,
+        audio_overview_pending: null,
+      };
+      const { error } = await supabase
+        .from('notebooks')
+        .update(patch as any)
+        .eq('id', notebookId);
+      if (error) {
+        console.error('Audio generation reset failed', error);
+        alert('Impossible de réinitialiser la génération audio.');
+        return;
+      }
+      setAudioError(nextStatus === 'failed');
+      await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    } finally {
+      setIsResettingAudio(false);
     }
-    setAudioError(nextStatus === 'failed');
-    await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
   };
 
   const handleAudioDeleted = () => {
@@ -1020,9 +1112,13 @@ const StudioSidebar = ({
     setAudioError(false);
   };
 
-  const handleDeleteSelectedAudio = async () => {
-    if (!notebookId || !notebook || !selectedAudioHistory) return;
-    const remainingHistory = audioHistory.filter(entry => entry.id !== selectedAudioHistory.id);
+  const handleDeleteAudioHistoryEntry = async (audioId: string) => {
+    if (!notebookId || !notebook) return;
+    const entryToDelete = audioHistory.find(entry => entry.id === audioId);
+    if (!entryToDelete) return;
+    const ok = window.confirm('Supprimer cet audio de l’historique ?');
+    if (!ok) return;
+    const remainingHistory = audioHistory.filter(entry => entry.id !== audioId);
     const nextSelected = remainingHistory[remainingHistory.length - 1] || null;
     const updatedHistory = remainingHistory.map(entry => ({
       ...entry,
@@ -1046,7 +1142,7 @@ const StudioSidebar = ({
         patch.video_overview_slides = nextSelected.attached_video.slides;
       }
     }
-    const { error } = await supabase.from('notebooks').update(patch).eq('id', notebookId);
+    const { error } = await supabase.from('notebooks').update(patch as any).eq('id', notebookId);
     if (error) {
       console.error('Audio history deletion failed', error);
       alert('Impossible de supprimer cet audio de l’historique.');
@@ -1054,6 +1150,11 @@ const StudioSidebar = ({
     }
     setAudioError(false);
     await queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+  };
+
+  const handleDeleteSelectedAudio = async () => {
+    if (!selectedAudioHistory) return;
+    await handleDeleteAudioHistoryEntry(selectedAudioHistory.id);
   };
 
   const handleUrlRefresh = (notebookId: string) => {
@@ -1083,7 +1184,7 @@ const StudioSidebar = ({
         patch.video_overview_slides = selected.attached_video.slides;
       }
     }
-    const { error } = await supabase.from('notebooks').update(patch).eq('id', notebookId);
+    const { error } = await supabase.from('notebooks').update(patch as any).eq('id', notebookId);
     if (error) {
       console.error('Audio history selection failed', error);
       alert('Impossible de sélectionner cet audio.');
@@ -1257,10 +1358,10 @@ const StudioSidebar = ({
                   <p className="text-[11px] text-gray-500 truncate">Voix, durée et modèle du script</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {notebookAudioStatus === 'generating' && <Button type="button" size="sm" variant="outline" onClick={handleResetAudioGeneration} className="h-8 px-2 text-amber-700 border-amber-300 hover:bg-amber-50" title="Débloquer une génération audio restée coincée">
-                    <XCircle className="h-4 w-4 mr-1" />Reset
+                  {(notebookAudioStatus === 'generating' || Boolean((notebook as any)?.audio_overview_pending)) && <Button type="button" size="sm" variant="outline" onClick={handleResetAudioGeneration} disabled={isResettingAudio} className="h-8 px-2 text-amber-700 border-amber-300 hover:bg-amber-50" title="Annuler/débloquer la génération audio en cours">
+                    {isResettingAudio ? <><Loader2 className="h-4 w-4 mr-1 animate-spin" />Annulation...</> : <><XCircle className="h-4 w-4 mr-1" />Annuler</>}
                   </Button>}
-                  <Button size="sm" onClick={handleGénérerAudio} disabled={audioIsGenerating || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 text-white bg-slate-900 hover:bg-slate-800">
+                  <Button size="sm" onClick={handleGénérerAudio} disabled={audioIsGenerating || isResettingAudio || !hasProcessedSource || isAutoRefreshing} className="h-8 px-3 text-white bg-slate-900 hover:bg-slate-800">
                     {audioIsGenerating ? <>
                         <Loader2 className="h-4 w-4 mr-1 animate-spin" />
                         Génération...
@@ -1280,6 +1381,9 @@ const StudioSidebar = ({
                 <Button size="sm" variant="outline" onClick={handleAudioRéessayer} className="h-7 text-red-600 border-red-300 hover:bg-red-50">
                   <RefreshCw className="h-4 w-4 mr-1" />Réessayer
                 </Button>
+                {selectedAudioHistory && <Button size="sm" variant="outline" onClick={handleDeleteSelectedAudio} className="h-7 text-red-700 border-red-300 hover:bg-red-50">
+                  <Trash2 className="h-4 w-4 mr-1" />Supprimer
+                </Button>}
               </div>}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 mb-2">
@@ -1366,7 +1470,7 @@ const StudioSidebar = ({
                     <p className="text-xs font-medium text-slate-900">Voice cloning</p>
                     <p className="text-[11px] text-slate-600">Choisis Qwen clone ou Fish Audio local. Fish est meilleur mais beaucoup plus lent/lourd ; extrait conseillé 10–20 s clair, durée limitée à 5 min.</p>
                   </div>
-                  {voiceCloneProfile && <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">{voiceCloneProfile.name}</span>}
+                  {voiceCloneProfiles.length > 0 && <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">{voiceCloneProfiles.length} clone{voiceCloneProfiles.length > 1 ? 's' : ''}</span>}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
                   <input
@@ -1415,13 +1519,28 @@ const StudioSidebar = ({
                 <span className="text-[10px] text-gray-500">{audioHistory.length} version{audioHistory.length > 1 ? 's' : ''}</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {audioHistory.slice().reverse().map((entry, index) => <button key={entry.id} type="button" className={`min-w-0 rounded border px-2 py-1 text-left text-[11px] ${entry.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50 hover:border-slate-400'}`} onClick={() => handleSelectAudioHistory(entry.id)} disabled={entry.selected}>
-                  <span className="block truncate font-medium text-gray-800">{entry.selected ? '✓ ' : ''}Audio #{audioHistory.length - index} · {formatDateTime(entry.created_at)}</span>
-                  <span className="block truncate text-[10px] text-gray-500">
-                    {getAudioHistoryLabel(entry)}
-                    {entry.attached_video?.video_url ? ' · vidéo' : ''}
-                  </span>
-                </button>)}
+                {audioHistory.slice().reverse().map((entry, index) => <div key={entry.id} className={`min-w-0 rounded border px-2 py-1 text-[11px] ${entry.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50 hover:border-slate-400'}`}>
+                  <div className="flex items-start gap-1.5">
+                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => handleSelectAudioHistory(entry.id)} disabled={entry.selected}>
+                      <span className="block truncate font-medium text-gray-800">{entry.selected ? '✓ ' : ''}Audio #{audioHistory.length - index} · {formatDateTime(entry.created_at)}</span>
+                      <span className="block truncate text-[10px] text-gray-500">
+                        {getAudioHistoryLabel(entry)}
+                        {entry.attached_video?.video_url ? ' · vidéo' : ''}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mt-0.5 rounded p-1 text-red-600 hover:bg-red-50 hover:text-red-700"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleDeleteAudioHistoryEntry(entry.id);
+                      }}
+                      title="Supprimer cet audio de l’historique"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>)}
               </div>
             </div>}
         </Card>

@@ -65,7 +65,7 @@ serve(async (req) => {
           sample_path: voiceClone.samplePath,
         }
       : null
-    const allowedDurations = new Set([2, 5, 12])
+    const allowedDurations = new Set([2, 3, 5, 12])
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
     const allowedTextModels = new Set([
@@ -252,7 +252,7 @@ serve(async (req) => {
             // Update status to failed
             await supabase
               .from('notebooks')
-              .update({ audio_overview_generation_status: 'failed' })
+              .update({ audio_overview_generation_status: 'failed', audio_overview_pending: null } as any)
               .eq('id', notebookId)
           } else {
             console.log('Audio generation webhook called successfully for notebook:', notebookId)
@@ -263,7 +263,7 @@ serve(async (req) => {
           // Update status to failed
           await supabase
             .from('notebooks')
-            .update({ audio_overview_generation_status: 'failed' })
+            .update({ audio_overview_generation_status: 'failed', audio_overview_pending: null } as any)
             .eq('id', notebookId)
         }
       })()

@@ -2487,6 +2487,68 @@ def mark_video_failed(notebook_id: str) -> None:
         logging.error("Failed to mark notebook as failed: %s", e)
 
 
+def mark_audio_cancelled(notebook_id: str) -> None:
+    """Mark notebook audio generation as user-cancelled/stopped."""
+    supabase_url = os.environ.get("SUPABASE_URL", "")
+    service_key = os.environ.get("SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        return
+    patch_url = f"{supabase_url}/rest/v1/notebooks?id=eq.{notebook_id}"
+    payload = json.dumps({
+        "audio_overview_generation_status": "failed",
+        "audio_overview_pending": None,
+    }).encode()
+    req = urllib.request.Request(
+        patch_url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal",
+        },
+        method="PATCH",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            logging.info("Notebook %s audio marked as cancelled", notebook_id)
+    except Exception as e:
+        logging.error("Failed to mark notebook audio as cancelled: %s", e)
+
+
+def restart_audio_services_for_cancel() -> dict[str, Any]:
+    """Best-effort kill of local audio/TTS jobs stuck after n8n/Fish crashes.
+
+    This service runs as the same user as the systemd user units, so restarting
+    units is safer than killing PIDs by pattern. It aborts current qwentts/Fish
+    HTTP requests, releases ROCm/iGPU memory, then brings idle services back.
+    """
+    units = [
+        "qwentts-chunked-proxy.service",
+        "qwentts.service",
+        "insightslm-fish-clone-bridge.service",
+        "insightslm-f5-tts.service",
+        "insightslm-fish-clone.service",
+    ]
+    results: dict[str, Any] = {}
+    for unit in units:
+        try:
+            proc = subprocess.run(
+                ["systemctl", "--user", "restart", unit],
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+            results[unit] = {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stderr": (proc.stderr or "")[-500:],
+            }
+        except Exception as e:
+            results[unit] = {"ok": False, "error": str(e)}
+    return results
+
+
 def mark_video_cancelled(notebook_id: str) -> None:
     """Mark notebook video generation as user-cancelled (stored as failed/retryable in UI)."""
     supabase_url = os.environ.get("SUPABASE_URL", "")
@@ -2705,6 +2767,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_video_reset()
         elif self.path == "/v1/video/cancel":
             self._handle_video_cancel()
+        elif self.path == "/v1/audio/cancel":
+            self._handle_audio_cancel()
         else:
             post_error(self, 404, "not found")
 
@@ -2786,6 +2850,27 @@ class Handler(BaseHTTPRequestHandler):
             send_bytes(self, 202, json.dumps({"ok": True, "status": "generating", "notebook_id": notebook_id}).encode(), "application/json")
         except Exception as e:
             logging.exception("video remix failed")
+            post_error(self, 500, str(e))
+
+    def _handle_audio_cancel(self) -> None:
+        """Cancel/reset in-flight audio generation from the Studio page."""
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            notebook_id = str(payload.get("notebook_id") or payload.get("notebookId") or "").strip()
+            if not notebook_id or notebook_id == "unknown":
+                post_error(self, 400, "notebook_id is required")
+                return
+            services = restart_audio_services_for_cancel()
+            mark_audio_cancelled(notebook_id)
+            send_bytes(
+                self,
+                200,
+                json.dumps({"ok": True, "notebook_id": notebook_id, "status": "cancelled", "services": services}).encode(),
+                "application/json",
+            )
+        except Exception as e:
+            logging.exception("audio cancel failed")
             post_error(self, 500, str(e))
 
     def _handle_video_cancel(self) -> None:
