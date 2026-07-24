@@ -31,6 +31,9 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  NEW.audio_overview_url := replace(NEW.audio_overview_url, 'http://localhost:8000', 'http://192.168.1.36:8000');
+  NEW.audio_overview_url := replace(NEW.audio_overview_url, 'http://127.0.0.1:8000', 'http://192.168.1.36:8000');
+
   IF TG_OP = 'UPDATE'
      AND NEW.audio_overview_url IS NOT DISTINCT FROM OLD.audio_overview_url THEN
     RETURN NEW;

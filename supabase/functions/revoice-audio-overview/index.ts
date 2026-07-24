@@ -32,9 +32,12 @@ const publicSignedUrl = (signedUrl: string, supabaseUrl: string) => {
   const publicUrl = Deno.env.get('PUBLIC_SUPABASE_URL')
     || Deno.env.get('SUPABASE_PUBLIC_URL')
     || 'http://192.168.1.36:8000'
+  const target = publicUrl.replace(/\/$/, '')
   return signedUrl
-    .replace(/^http:\/\/kong:8000/i, publicUrl)
-    .replace(supabaseUrl.replace(/\/$/, ''), publicUrl.replace(/\/$/, ''))
+    .replace(/^http:\/\/kong:8000/i, target)
+    .replace(/^http:\/\/localhost:8000/i, target)
+    .replace(/^http:\/\/127\.0\.0\.1:8000/i, target)
+    .replace(supabaseUrl.replace(/\/$/, ''), target)
 }
 
 const recoverCloneSamplePath = async (supabase: any, userId: string, voice: string) => {
