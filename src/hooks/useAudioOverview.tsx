@@ -21,6 +21,20 @@ export interface GenerateAudioOverviewOptions {
   };
 }
 
+export interface RevoiceAudioOverviewOptions {
+  notebookId: string;
+  audioHistoryId: string;
+  podcastType?: 'narration' | 'conversation' | 'interview';
+  speaker1Voice?: string;
+  speaker2Voice?: string;
+  voice?: string;
+  voiceClone?: {
+    engine: 'qwen-tts-clone' | 'fish-speech-local' | 'xtts-v2' | 'f5-tts';
+    name: string;
+    samplePath: string;
+  };
+}
+
 export const useAudioOverview = (notebookId?: string) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
@@ -114,6 +128,48 @@ export const useAudioOverview = (notebookId?: string) => {
     }
   });
 
+
+  const revoiceAudioOverview = useMutation({
+    mutationFn: async ({ notebookId, audioHistoryId, voice, podcastType, speaker1Voice, speaker2Voice, voiceClone }: RevoiceAudioOverviewOptions) => {
+      setIsGenerating(true);
+      setGenerationStatus('generating');
+
+      const { data, error } = await supabase.functions.invoke('revoice-audio-overview', {
+        body: {
+          notebookId,
+          audioHistoryId,
+          voice,
+          podcastType,
+          speaker1Voice,
+          speaker2Voice,
+          voiceClone,
+        }
+      });
+
+      if (error) {
+        console.error('Error starting audio revoice:', error);
+        throw error;
+      }
+
+      return data;
+    },
+    onSuccess: (data, variables) => {
+      console.log('Audio revoice completed successfully:', data, variables);
+      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    },
+    onError: (error) => {
+      console.error('Audio revoice failed:', error);
+      setIsGenerating(false);
+      setGenerationStatus(null);
+
+      toast({
+        title: "Revoice impossible",
+        description: error.message || "Impossible de resynthétiser cet audio avec une autre voix.",
+        variant: "destructive",
+      });
+    }
+  });
+
   const refreshAudioUrl = useMutation({
     mutationFn: async ({ notebookId, silent = false }: { notebookId: string; silent?: boolean }) => {
       if (!silent) {
@@ -171,9 +227,11 @@ export const useAudioOverview = (notebookId?: string) => {
 
   return {
     generateAudioOverview: (options: GenerateAudioOverviewOptions) => generateAudioOverview.mutate(options),
+    revoiceAudioOverview: (options: RevoiceAudioOverviewOptions) => revoiceAudioOverview.mutate(options),
     refreshAudioUrl: (notebookId: string) => refreshAudioUrl.mutate({ notebookId }),
     autoRefreshIfExpired,
-    isGenerating: isGenerating || generateAudioOverview.isPending,
+    isGenerating: isGenerating || generateAudioOverview.isPending || revoiceAudioOverview.isPending,
+    isRevoicing: revoiceAudioOverview.isPending,
     isAutoRefreshing,
     generationStatus,
     checkAudioExpiry,

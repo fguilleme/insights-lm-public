@@ -77,6 +77,8 @@ type AudioHistoryEntry = {
   voice_clone_sample_path?: string | null;
   text_model?: string | null;
   duration_minutes?: number | null;
+  script_text?: string | null;
+  revoice_of?: string | null;
   attached_video?: {
     id?: string;
     video_url?: string | null;
@@ -175,6 +177,11 @@ const normalizeAudioHistory = (value: unknown): AudioHistoryEntry[] => {
         speaker_2_label: entry.speaker_2_label || null,
         text_model: entry.text_model || null,
         duration_minutes: entry.duration_minutes || null,
+        script_text: entry.script_text || null,
+        revoice_of: entry.revoice_of || null,
+        tts_engine: entry.tts_engine || null,
+        voice_clone_name: entry.voice_clone_name || null,
+        voice_clone_sample_path: entry.voice_clone_sample_path || null,
         attached_video: entry.attached_video || null,
       } as AudioHistoryEntry;
     });
@@ -358,9 +365,11 @@ const StudioSidebar = ({
   } = useSources(notebookId);
   const {
     generateAudioOverview,
+    revoiceAudioOverview,
     refreshAudioUrl,
     autoRefreshIfExpired,
     isGenerating,
+    isRevoicing,
     isAutoRefreshing,
     generationStatus,
     checkAudioExpiry
@@ -883,6 +892,25 @@ const StudioSidebar = ({
 
   const selectedCloneVoice = [selectedVoice1, selectedVoice2].find(voice => voice.startsWith('clone:'));
   const selectedCloneProfile = getCloneProfileByVoice(selectedCloneVoice || null);
+  const getVoiceClonePayloadForVoices = (voice1: string, voice2?: string | null) => {
+    const cloneVoices = [voice1, voice2].filter((voice): voice is string => Boolean(voice?.startsWith('clone:')));
+    const uniqueCloneVoices = Array.from(new Set(cloneVoices));
+    if (uniqueCloneVoices.length > 1) {
+      return { error: 'Une seule voix clonée à la fois est supportée pour Revoice.' as const, payload: undefined };
+    }
+    const profile = getCloneProfileByVoice(uniqueCloneVoices[0] || null);
+    if (uniqueCloneVoices.length === 1 && !profile) {
+      return { error: 'Profil de voix clonée introuvable. Recrée la voix clonée.' as const, payload: undefined };
+    }
+    return {
+      error: null,
+      payload: profile ? {
+        engine: useFishVoiceClone ? 'fish-speech-local' as const : 'qwen-tts-clone' as const,
+        name: profile.name,
+        samplePath: profile.samplePath,
+      } : undefined,
+    };
+  };
 
   useEffect(() => {
     if (podcastType !== 'narration' && selectedVoice2 === selectedVoice1 && selectedVoice1 !== 'voice-cloning') {
@@ -978,6 +1006,46 @@ const StudioSidebar = ({
       });
       setAudioError(false);
     }
+  };
+
+  const handleRevoiceAudioHistoryEntry = (entry: AudioHistoryEntry) => {
+    if (!notebookId) return;
+    if (!entry.script_text?.trim()) {
+      alert('Revoice indisponible pour cet ancien audio : le script parlé n’a pas été stocké. Régénère une fois cet audio, puis Revoice sera disponible.');
+      return;
+    }
+    if (selectedVoice1 === 'voice-cloning' || selectedVoice2 === 'voice-cloning') {
+      alert('Clique d’abord sur Create pour créer la voix clonée.');
+      return;
+    }
+    const entryPodcastType = ['narration', 'conversation', 'interview'].includes(String(entry.podcast_type || ''))
+      ? entry.podcast_type as 'narration' | 'conversation' | 'interview'
+      : entry.speaker_mode === 'two'
+        ? 'conversation'
+        : 'narration';
+    const speaker1Voice = selectedVoice1;
+    const speaker2Voice = entryPodcastType === 'narration' ? selectedVoice1 : selectedVoice2;
+    const clone = getVoiceClonePayloadForVoices(speaker1Voice, speaker2Voice);
+    if (clone.error) {
+      alert(clone.error);
+      return;
+    }
+    const ok = window.confirm(
+      entryPodcastType === 'narration'
+        ? `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} sans réécrire le script ?`
+        : `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} + ${getVoiceLabel(speaker2Voice) || speaker2Voice} sans réécrire le script ?`
+    );
+    if (!ok) return;
+    revoiceAudioOverview({
+      notebookId,
+      audioHistoryId: entry.id,
+      podcastType: entryPodcastType,
+      voice: speaker1Voice,
+      speaker1Voice,
+      speaker2Voice,
+      voiceClone: clone.payload,
+    });
+    setAudioError(false);
   };
 
   const handlePreviewVoice = async (voice: string) => {
@@ -1165,6 +1233,16 @@ const StudioSidebar = ({
     if (!notebookId || !notebook) return;
     const selected = audioHistory.find(entry => entry.id === audioId);
     if (!selected) return;
+    const selectedPodcastType = ['narration', 'conversation', 'interview'].includes(String(selected.podcast_type || ''))
+      ? selected.podcast_type as 'narration' | 'conversation' | 'interview'
+      : selected.speaker_mode === 'two'
+        ? 'conversation'
+        : 'narration';
+    setPodcastType(selectedPodcastType);
+    setSpeakerMode(selectedPodcastType === 'narration' ? 'one' : 'two');
+    if (selected.speaker_1_voice && selected.speaker_1_voice !== 'voice-cloning') setSelectedVoice1(selected.speaker_1_voice);
+    if (selected.speaker_2_voice && selected.speaker_2_voice !== 'voice-cloning') setSelectedVoice2(selected.speaker_2_voice);
+    if (selected.duration_minutes) setSelectedDuration(String(selected.duration_minutes));
     const updatedHistory = audioHistory.map(entry => ({ ...entry, selected: entry.id === audioId }));
     const patch: Record<string, unknown> = {
       audio_overview_history: updatedHistory,
@@ -1516,7 +1594,7 @@ const StudioSidebar = ({
             {audioHistory.length > 0 && <div className="mt-2 rounded-md border border-gray-200 bg-white p-1.5 sm:p-2 space-y-1">
               <div className="flex items-center justify-between">
                 <p className="text-[11px] font-medium text-gray-700">Historique audio</p>
-                <span className="text-[10px] text-gray-500">{audioHistory.length} version{audioHistory.length > 1 ? 's' : ''}</span>
+                <span className="text-[10px] text-gray-500">↻ Revoice utilise les voix ci-dessus · {audioHistory.length} version{audioHistory.length > 1 ? 's' : ''}</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {audioHistory.slice().reverse().map((entry, index) => <div key={entry.id} className={`min-w-0 rounded border px-2 py-1 text-[11px] ${entry.selected ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50 hover:border-slate-400'}`}>
@@ -1527,6 +1605,18 @@ const StudioSidebar = ({
                         {getAudioHistoryLabel(entry)}
                         {entry.attached_video?.video_url ? ' · vidéo' : ''}
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mt-0.5 rounded p-1 ${entry.script_text ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' : 'text-gray-300 cursor-not-allowed'}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleRevoiceAudioHistoryEntry(entry);
+                      }}
+                      disabled={!entry.script_text || audioIsGenerating || isRevoicing || isAutoRefreshing}
+                      title={entry.script_text ? 'Revoice avec les voix sélectionnées ci-dessus, sans réécrire le script' : 'Revoice indisponible : script non stocké pour cet ancien audio'}
+                    >
+                      {isRevoicing && entry.selected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                     </button>
                     <button
                       type="button"

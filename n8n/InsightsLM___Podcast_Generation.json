@@ -287,6 +287,10 @@
             {
               "fieldId": "audio_overview_generation_status",
               "fieldValue": "completed"
+            },
+            {
+              "fieldId": "audio_overview_pending",
+              "fieldValue": "={{ JSON.stringify({ ...($('Webhook').item.json.body || {}), voice: ($('Generate Local Audio').item.json.speaker_1_voice || $('Webhook').item.json.body.voice), speaker_1_voice: $('Generate Local Audio').item.json.speaker_1_voice, speaker_2_voice: $('Generate Local Audio').item.json.speaker_2_voice, tts_engine: $('Generate Local Audio').item.json.tts_engine, voice_clone_name: $('Generate Local Audio').item.json.voice_clone_name, voice_clone_sample_path: $('Generate Local Audio').item.json.voice_clone_sample_path, script_text: $('Clean Podcast Script').item.json.text }) }}"
             }
           ]
         },
