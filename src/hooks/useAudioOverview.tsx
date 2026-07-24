@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { browserSafeId } from '@/lib/browserSafeId';
 
 export interface GenerateAudioOverviewOptions {
   notebookId: string;
@@ -46,8 +47,9 @@ export const useAudioOverview = (notebookId?: string) => {
   useEffect(() => {
     if (!notebookId) return;
 
+    const channelName = `notebook-audio-updates-${notebookId}-${browserSafeId()}`;
     const channel = supabase
-      .channel('notebook-audio-updates')
+      .channel(channelName)
       .on(
         'postgres_changes',
         {

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { browserSafeId } from '@/lib/browserSafeId';
 
 export interface GenerateVideoOverviewOptions {
   notebookId: string;
@@ -51,8 +52,9 @@ export const useVideoOverview = (notebookId?: string) => {
   useEffect(() => {
     if (!notebookId) return;
 
+    const channelName = `notebook-video-updates-${notebookId}-${browserSafeId()}`;
     const channel = supabase
-      .channel('notebook-video-updates')
+      .channel(channelName)
       .on(
         'postgres_changes',
         {

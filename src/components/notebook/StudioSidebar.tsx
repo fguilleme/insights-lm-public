@@ -13,6 +13,7 @@ import { useVideoOverview } from '@/hooks/useVideoOverview';
 import { useNotebooks } from '@/hooks/useNotebooks';
 import { useSources } from '@/hooks/useSources';
 import { useQueryClient } from '@tanstack/react-query';
+import { browserSafeId } from '@/lib/browserSafeId';
 import { supabase } from '@/integrations/supabase/client';
 import NoteEditor from './NoteEditor';
 import AudioPlayer from './AudioPlayer';
@@ -78,6 +79,7 @@ type AudioHistoryEntry = {
   text_model?: string | null;
   duration_minutes?: number | null;
   script_text?: string | null;
+  script_available?: boolean | null;
   revoice_of?: string | null;
   attached_video?: {
     id?: string;
@@ -155,11 +157,12 @@ const formatDateTime = (value?: string | null) => {
   }
 };
 
+
 const normalizeAudioHistory = (value: unknown): AudioHistoryEntry[] => {
   const history = toArray<any>(value)
     .filter(entry => entry && typeof entry === 'object')
     .map((entry, index) => {
-      const id = String(entry.id || `audio-history-${index}-${crypto.randomUUID()}`);
+      const id = String(entry.id || `audio-history-${index}-${browserSafeId()}`);
       return {
         id,
         selected: Boolean(entry.selected),
@@ -178,6 +181,7 @@ const normalizeAudioHistory = (value: unknown): AudioHistoryEntry[] => {
         text_model: entry.text_model || null,
         duration_minutes: entry.duration_minutes || null,
         script_text: entry.script_text || null,
+        script_available: Boolean(entry.script_available || entry.script_text),
         revoice_of: entry.revoice_of || null,
         tts_engine: entry.tts_engine || null,
         voice_clone_name: entry.voice_clone_name || null,
@@ -1010,7 +1014,7 @@ const StudioSidebar = ({
 
   const handleRevoiceAudioHistoryEntry = (entry: AudioHistoryEntry) => {
     if (!notebookId) return;
-    if (!entry.script_text?.trim()) {
+    if (!entry.script_available && !entry.script_text?.trim()) {
       alert('Revoice indisponible pour cet ancien audio : le script parlé n’a pas été stocké. Régénère une fois cet audio, puis Revoice sera disponible.');
       return;
     }
@@ -1608,13 +1612,13 @@ const StudioSidebar = ({
                     </button>
                     <button
                       type="button"
-                      className={`mt-0.5 rounded p-1 ${entry.script_text ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' : 'text-gray-300 cursor-not-allowed'}`}
+                      className={`mt-0.5 rounded p-1 ${entry.script_available || entry.script_text ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' : 'text-gray-300 cursor-not-allowed'}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         handleRevoiceAudioHistoryEntry(entry);
                       }}
-                      disabled={!entry.script_text || audioIsGenerating || isRevoicing || isAutoRefreshing}
-                      title={entry.script_text ? 'Revoice avec les voix sélectionnées ci-dessus, sans réécrire le script' : 'Revoice indisponible : script non stocké pour cet ancien audio'}
+                      disabled={!(entry.script_available || entry.script_text) || audioIsGenerating || isRevoicing || isAutoRefreshing}
+                      title={entry.script_available || entry.script_text ? 'Revoice avec les voix sélectionnées ci-dessus, sans réécrire le script' : 'Revoice indisponible : script non stocké pour cet ancien audio'}
                     >
                       {isRevoicing && entry.selected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                     </button>

@@ -290,7 +290,7 @@
             },
             {
               "fieldId": "audio_overview_pending",
-              "fieldValue": "={{ JSON.stringify({ ...($('Webhook').item.json.body || {}), voice: ($('Generate Local Audio').item.json.speaker_1_voice || $('Webhook').item.json.body.voice), speaker_1_voice: $('Generate Local Audio').item.json.speaker_1_voice, speaker_2_voice: $('Generate Local Audio').item.json.speaker_2_voice, tts_engine: $('Generate Local Audio').item.json.tts_engine, voice_clone_name: $('Generate Local Audio').item.json.voice_clone_name, voice_clone_sample_path: $('Generate Local Audio').item.json.voice_clone_sample_path, script_text: $('Clean Podcast Script').item.json.text }) }}"
+              "fieldValue": "={{ JSON.stringify({ ...($('Webhook').item.json.body || {}), voice: ($('Generate Local Audio').item.json.speaker_1_voice || $('Webhook').item.json.body.speaker_1_voice || $('Webhook').item.json.body.voice), speaker_1_voice: ($('Generate Local Audio').item.json.speaker_1_voice || $('Webhook').item.json.body.speaker_1_voice || $('Webhook').item.json.body.voice), speaker_2_voice: ($('Generate Local Audio').item.json.speaker_2_voice || $('Webhook').item.json.body.speaker_2_voice || $('Webhook').item.json.body.speaker_1_voice || $('Webhook').item.json.body.voice), tts_engine: ($('Generate Local Audio').item.json.tts_engine || $('Webhook').item.json.body.tts_engine), voice_clone_name: ($('Generate Local Audio').item.json.voice_clone_name || $('Webhook').item.json.body.voice_clone_name), voice_clone_sample_path: ($('Generate Local Audio').item.json.voice_clone_sample_path || $('Webhook').item.json.body.voice_clone_sample_path), script_text: $('Clean Podcast Script').item.json.text }) }}"
             }
           ]
         },

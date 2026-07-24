@@ -5,6 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { EnhancedChatMessage, Citation, MessageSegment } from '@/types/message';
 import { useToast } from '@/hooks/use-toast';
 import { useEffect } from 'react';
+import { browserSafeId } from '@/lib/browserSafeId';
 
 // Type for the expected message structure from n8n_chat_histories
 interface N8nMessageFormat {
@@ -206,10 +207,11 @@ export const useChatMessages = (notebookId?: string) => {
   useEffect(() => {
     if (!notebookId || !user) return;
 
-    console.log('Setting up Realtime subscription for notebook:', notebookId);
+    const channelName = `chat-messages-${notebookId}-${browserSafeId()}`;
+    console.log('Setting up Realtime subscription for notebook:', channelName);
 
     const channel = supabase
-      .channel('chat-messages')
+      .channel(channelName)
       .on(
         'postgres_changes',
         {

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { browserSafeId } from '@/lib/browserSafeId';
 
 export const useNotebooks = () => {
   const { user, isAuthenticated, loading: authLoading } = useAuth();
@@ -35,9 +36,25 @@ export const useNotebooks = () => {
         throw notebooksError;
       }
 
+      const stripLargeAudioScripts = (history: unknown) => {
+        if (!Array.isArray(history)) return history;
+        return history.map((entry) => {
+          if (!entry || typeof entry !== 'object') return entry;
+          const { script_text, ...rest } = entry as Record<string, unknown>;
+          return {
+            ...rest,
+            script_available: typeof script_text === 'string' && script_text.trim().length > 0,
+          };
+        });
+      };
+
       // Then get source counts separately for each notebook
       const notebooksWithCounts = await Promise.all(
         (notebooksData || []).map(async (notebook) => {
+          const safeNotebook = {
+            ...notebook,
+            audio_overview_history: stripLargeAudioScripts((notebook as any).audio_overview_history),
+          };
           const { count, error: countError } = await supabase
             .from('sources')
             .select('*', { count: 'exact', head: true })
@@ -45,10 +62,10 @@ export const useNotebooks = () => {
 
           if (countError) {
             console.error('Error fetching source count for notebook:', notebook.id, countError);
-            return { ...notebook, sources: [{ count: 0 }] };
+            return { ...safeNotebook, sources: [{ count: 0 }] };
           }
 
-          return { ...notebook, sources: [{ count: count || 0 }] };
+          return { ...safeNotebook, sources: [{ count: count || 0 }] };
         })
       );
 
@@ -69,10 +86,11 @@ export const useNotebooks = () => {
   useEffect(() => {
     if (!user?.id || !isAuthenticated) return;
 
-    console.log('Setting up real-time subscription for notebooks');
+    const channelName = `notebooks-changes-${user.id}-${browserSafeId()}`;
+    console.log('Setting up real-time subscription for notebooks:', channelName);
 
     const channel = supabase
-      .channel('notebooks-changes')
+      .channel(channelName)
       .on(
         'postgres_changes',
         {

@@ -16,6 +16,17 @@ DECLARE
   pending jsonb := COALESCE(NEW.audio_overview_pending, '{}'::jsonb);
   new_entry jsonb;
 BEGIN
+  -- n8n's Supabase node may send JSON.stringify(...) into a jsonb column.
+  -- Postgres accepts that as a jsonb string; reparse it so pending->>'voice',
+  -- pending->>'script_text', etc. work consistently.
+  IF jsonb_typeof(pending) = 'string' THEN
+    BEGIN
+      pending := (pending #>> '{}')::jsonb;
+    EXCEPTION WHEN others THEN
+      pending := '{}'::jsonb;
+    END;
+  END IF;
+
   IF NEW.audio_overview_url IS NULL THEN
     RETURN NEW;
   END IF;
@@ -53,8 +64,8 @@ BEGIN
     'voice', COALESCE(pending->>'voice', pending->>'speaker_1_voice'),
     'speaker_mode', pending->>'speaker_mode',
     'podcast_type', pending->>'podcast_type',
-    'speaker_1_voice', pending->>'speaker_1_voice',
-    'speaker_2_voice', pending->>'speaker_2_voice',
+    'speaker_1_voice', COALESCE(pending->>'speaker_1_voice', pending->>'voice'),
+    'speaker_2_voice', COALESCE(pending->>'speaker_2_voice', pending->>'speaker_1_voice', pending->>'voice'),
     'speaker_1_label', pending->>'speaker_1_label',
     'speaker_2_label', pending->>'speaker_2_label',
     'tts_engine', pending->>'tts_engine',
