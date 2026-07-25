@@ -59,6 +59,38 @@ def auth_headers(content_type: str = "application/json") -> dict[str, str]:
     return headers
 
 
+def unload_ollama_models(reason: str) -> None:
+    """Free RAM/VRAM before Fish Speech jobs.
+
+    Fish S2-Pro on this iGPU uses shared system memory and can OOM if a large
+    Ollama model (Gemma/Qwen 16k context) remains resident. Unload models via
+    Ollama's own API; failure is non-fatal because TTS may still work.
+    """
+    try:
+        ps = requests.get("http://127.0.0.1:11434/api/ps", timeout=5).json().get("models", [])
+    except Exception as exc:
+        print(f"ollama unload skipped ({reason}): ps failed {exc}", flush=True)
+        return
+    for model in ps:
+        name = model.get("model") or model.get("name")
+        if not name:
+            continue
+        try:
+            r = requests.post(
+                "http://127.0.0.1:11434/api/generate",
+                json={"model": name, "prompt": "", "keep_alive": 0},
+                timeout=30,
+            )
+            print(f"ollama unload {reason}: {name} HTTP {r.status_code}", flush=True)
+        except Exception as exc:
+            print(f"ollama unload {reason}: {name} failed {exc}", flush=True)
+
+
+def is_fish_payload(payload: dict[str, Any]) -> bool:
+    marker = " ".join(str(payload.get(k) or "") for k in ["tts_engine", "model", "voice"])
+    return "fish" in marker.lower()
+
+
 def public_signed_url(signed_url: str) -> str:
     target = public_supabase_url()
     base = supabase_url()
@@ -91,12 +123,16 @@ def run_job(job_id: str, job: RevoiceJob) -> None:
     notebook_id = job.notebook_id
     try:
         tts_url = env("TTS_PROXY_URL", "http://127.0.0.1:15004/v1/audio/speech")
+        fish_job = is_fish_payload(job.payload)
+        if fish_job:
+            unload_ollama_models("before fish revoice")
         print(
             f"revoice job {job_id} start notebook={notebook_id} voice={job.payload.get('voice')} "
             f"engine={job.payload.get('tts_engine')} chars={len(str(job.payload.get('input') or ''))}",
             flush=True,
         )
-        tts = requests.post(tts_url, json=job.payload, timeout=1800)
+        tts_timeout = int(env("FISH_REVOICE_TTS_TIMEOUT", "10800")) if fish_job else int(env("REVOICE_TTS_TIMEOUT", "1800"))
+        tts = requests.post(tts_url, json=job.payload, timeout=tts_timeout)
         if not tts.ok:
             raise RuntimeError(f"TTS failed HTTP {tts.status_code}: {tts.text[:1000]}")
         if not tts.content.startswith(b"RIFF"):
