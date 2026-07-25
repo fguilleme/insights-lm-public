@@ -30,6 +30,7 @@ type VoiceCloneProfile = {
   name: string;
   samplePath: string;
   fileName: string;
+  engine?: 'qwen-tts-clone' | 'fish-speech-local';
   userId?: string | null;
   updatedAt?: string;
 };
@@ -41,13 +42,23 @@ const normalizeCloneName = (name: string) => name.trim().toLowerCase();
 const slugifyCloneName = (name: string) =>
   name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'voice-clone';
 
+const inferCloneEngine = (profile: Pick<VoiceCloneProfile, 'id' | 'name'> & { engine?: string | null }) => {
+  const explicit = String(profile.engine || '').toLowerCase();
+  if (['fish-speech-local', 'fish-audio', 'fish', 'fish-speech'].includes(explicit)) return 'fish-speech-local' as const;
+  if (explicit === 'qwen-tts-clone') return 'qwen-tts-clone' as const;
+  const marker = `${profile.id || ''} ${profile.name || ''}`.toLowerCase();
+  return marker.includes('fish') ? 'fish-speech-local' as const : 'qwen-tts-clone' as const;
+};
+
 const loadStoredVoiceClones = (): VoiceCloneProfile[] => {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(VOICE_CLONES_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(profile => profile && typeof profile.id === 'string' && typeof profile.name === 'string' && typeof profile.samplePath === 'string');
+    return parsed
+      .filter(profile => profile && typeof profile.id === 'string' && typeof profile.name === 'string' && typeof profile.samplePath === 'string')
+      .map(profile => ({ ...profile, engine: inferCloneEngine(profile) }));
   } catch {
     return [];
   }
@@ -909,7 +920,7 @@ const StudioSidebar = ({
     return {
       error: null,
       payload: profile ? {
-        engine: useFishVoiceClone ? 'fish-speech-local' as const : 'qwen-tts-clone' as const,
+        engine: profile.engine || inferCloneEngine(profile),
         name: profile.name,
         samplePath: profile.samplePath,
       } : undefined,
@@ -961,6 +972,7 @@ const StudioSidebar = ({
         name: cloneName,
         samplePath,
         fileName: voiceCloneFile.name,
+        engine: useFishVoiceClone ? 'fish-speech-local' : 'qwen-tts-clone',
         userId: authData.user.id,
         updatedAt: new Date().toISOString(),
       };
@@ -1003,7 +1015,7 @@ const StudioSidebar = ({
         textModel: selectedTextModel,
         durationMinutes: Number(selectedDuration),
         voiceClone: selectedCloneProfile ? {
-          engine: useFishVoiceClone ? 'fish-speech-local' : 'qwen-tts-clone',
+          engine: selectedCloneProfile.engine || inferCloneEngine(selectedCloneProfile),
           name: selectedCloneProfile.name,
           samplePath: selectedCloneProfile.samplePath,
         } : undefined
@@ -1058,7 +1070,7 @@ const StudioSidebar = ({
       return;
     }
     if (voice.startsWith('clone:')) {
-      alert(`Preview de voix clonée non encore câblée ici. Génération utilisera ${useFishVoiceClone ? 'Fish Audio local' : 'Qwen clone'}.`);
+      alert(`Preview de voix clonée non encore câblée ici. Génération utilisera ${getCloneProfileByVoice(voice)?.engine === 'fish-speech-local' ? 'Fish Audio local' : 'Qwen clone'}.`);
       return;
     }
     setPreviewingVoice(voice);

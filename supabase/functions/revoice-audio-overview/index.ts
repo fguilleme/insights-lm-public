@@ -40,6 +40,16 @@ const publicSignedUrl = (signedUrl: string, supabaseUrl: string) => {
     .replace(supabaseUrl.replace(/\/$/, ''), target)
 }
 
+const inferRecoveredCloneEngine = (voice: string, requested?: unknown, source?: unknown) => {
+  const explicit = String(requested || source || '').toLowerCase()
+  if (['fish-speech-local', 'fish-audio', 'fish', 'fish-speech'].includes(explicit)) return 'fish-speech-local'
+  if (explicit === 'qwen-tts-clone') return 'qwen-tts-clone'
+  // Existing browser-local profiles created before engine persistence can only be
+  // recovered from Storage by id. Preserve obvious Fish clone ids instead of
+  // silently falling back to Qwen.
+  return voice.toLowerCase().includes('fish') ? 'fish-speech-local' : 'qwen-tts-clone'
+}
+
 const recoverCloneSamplePath = async (supabase: any, userId: string, voice: string) => {
   if (!voice.startsWith('clone:')) return null
   const cloneId = voice.slice('clone:'.length)
@@ -115,7 +125,7 @@ serve(async (req) => {
       const samplePath = await recoverCloneSamplePath(supabase, user.id, cloneVoice)
       if (!samplePath) return jsonResponse({ error: `Missing voice clone sample for ${cloneVoice}` }, 400)
       voiceClone = {
-        engine: String(body.tts_engine || sourceEntry.tts_engine || 'qwen-tts-clone'),
+        engine: inferRecoveredCloneEngine(cloneVoice, body.tts_engine, sourceEntry.tts_engine),
         name: cloneVoice.slice('clone:'.length),
         samplePath,
       }
