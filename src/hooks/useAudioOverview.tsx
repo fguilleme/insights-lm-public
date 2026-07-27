@@ -89,7 +89,36 @@ export const useAudioOverview = (notebookId?: string) => {
     };
   }, [notebookId, toast, queryClient]);
 
+  // Realtime can occasionally miss the completion event on LAN/browser sleep or
+  // reconnect. While an audio job is active, poll the notebook row as a quiet
+  // fallback so the UI leaves "generating" without a manual page refresh.
+  useEffect(() => {
+    if (!notebookId || !isGenerating) return;
+    let cancelled = false;
+    const poll = async () => {
+      const { data, error } = await supabase
+        .from('notebooks')
+        .select('audio_overview_generation_status,audio_overview_url')
+        .eq('id', notebookId)
+        .single();
+      if (cancelled || error || !data) return;
+      const status = (data as any).audio_overview_generation_status;
+      setGenerationStatus(status || null);
+      if (status === 'completed' || status === 'failed') {
+        setIsGenerating(false);
+        queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+      }
+    };
+    const interval = window.setInterval(poll, 4000);
+    poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [notebookId, isGenerating, queryClient]);
+
   const generateAudioOverview = useMutation({
+
     mutationFn: async ({ notebookId, voice, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, durationMinutes, voiceClone }: GenerateAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
