@@ -99,7 +99,24 @@ serve(async (req) => {
     const sourceEntry = history.find(entry => entry.id === audioHistoryId)
     if (!sourceEntry) return jsonResponse({ error: 'Audio history entry not found' }, 404)
 
-    const scriptText = String(sourceEntry.script_text || body.scriptText || '').trim()
+    if (body.action === 'get-script' || body.getScript === true) {
+      const storedScript = String(sourceEntry.script_text || '').trim()
+      if (!storedScript) {
+        return jsonResponse({
+          error: 'Revoice unavailable: this audio history entry has no stored script_text. Regenerate it once, then revoice will be available.'
+        }, 409)
+      }
+      return jsonResponse({
+        success: true,
+        audioHistoryId,
+        scriptText: storedScript,
+        podcastType: sourceEntry.podcast_type || (sourceEntry.speaker_mode === 'two' ? 'conversation' : 'narration'),
+        speakerMode: sourceEntry.speaker_mode || (sourceEntry.podcast_type === 'narration' ? 'one' : 'two'),
+      })
+    }
+
+    const requestedScriptText = typeof body.scriptText === 'string' ? body.scriptText.trim() : ''
+    const scriptText = String(requestedScriptText || sourceEntry.script_text || '').trim()
     if (!scriptText) {
       return jsonResponse({
         error: 'Revoice unavailable: this audio history entry has no stored script_text. Regenerate it once, then revoice will be available.'

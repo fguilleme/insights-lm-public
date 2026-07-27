@@ -362,6 +362,9 @@ const StudioSidebar = ({
   const [isResettingVideo, setIsResettingVideo] = useState(false);
   const [isResettingAudio, setIsResettingAudio] = useState(false);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
+  const [revoiceDraftEntry, setRevoiceDraftEntry] = useState<AudioHistoryEntry | null>(null);
+  const [revoiceDraftText, setRevoiceDraftText] = useState('');
+  const [isLoadingRevoiceScript, setIsLoadingRevoiceScript] = useState(false);
   const {
     notes,
     isLoading,
@@ -1024,9 +1027,16 @@ const StudioSidebar = ({
     }
   };
 
-  const handleRevoiceAudioHistoryEntry = (entry: AudioHistoryEntry) => {
+  const getEntryPodcastType = (entry: AudioHistoryEntry) => ['narration', 'conversation', 'interview'].includes(String(entry.podcast_type || ''))
+    ? entry.podcast_type as 'narration' | 'conversation' | 'interview'
+    : entry.speaker_mode === 'two'
+      ? 'conversation'
+      : 'narration';
+
+  const startRevoiceAudioHistoryEntry = (entry: AudioHistoryEntry, editedScriptText?: string, askConfirmation = true) => {
     if (!notebookId) return;
-    if (!entry.script_available && !entry.script_text?.trim()) {
+    const scriptOverride = editedScriptText?.trim();
+    if (!scriptOverride && !entry.script_available && !entry.script_text?.trim()) {
       alert('Revoice indisponible pour cet ancien audio : le script parlé n’a pas été stocké. Régénère une fois cet audio, puis Revoice sera disponible.');
       return;
     }
@@ -1034,11 +1044,7 @@ const StudioSidebar = ({
       alert('Clique d’abord sur Create pour créer la voix clonée.');
       return;
     }
-    const entryPodcastType = ['narration', 'conversation', 'interview'].includes(String(entry.podcast_type || ''))
-      ? entry.podcast_type as 'narration' | 'conversation' | 'interview'
-      : entry.speaker_mode === 'two'
-        ? 'conversation'
-        : 'narration';
+    const entryPodcastType = getEntryPodcastType(entry);
     const speaker1Voice = selectedVoice1;
     const speaker2Voice = entryPodcastType === 'narration' ? selectedVoice1 : selectedVoice2;
     const clone = getVoiceClonePayloadForVoices(speaker1Voice, speaker2Voice);
@@ -1046,12 +1052,14 @@ const StudioSidebar = ({
       alert(clone.error);
       return;
     }
-    const ok = window.confirm(
-      entryPodcastType === 'narration'
-        ? `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} sans réécrire le script ?`
-        : `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} + ${getVoiceLabel(speaker2Voice) || speaker2Voice} sans réécrire le script ?`
-    );
-    if (!ok) return;
+    if (askConfirmation) {
+      const ok = window.confirm(
+        entryPodcastType === 'narration'
+          ? `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} sans réécrire le script ?`
+          : `Revoice cet audio en ${getVoiceLabel(speaker1Voice) || speaker1Voice} + ${getVoiceLabel(speaker2Voice) || speaker2Voice} sans réécrire le script ?`
+      );
+      if (!ok) return;
+    }
     revoiceAudioOverview({
       notebookId,
       audioHistoryId: entry.id,
@@ -1059,9 +1067,57 @@ const StudioSidebar = ({
       voice: speaker1Voice,
       speaker1Voice,
       speaker2Voice,
+      scriptText: scriptOverride || undefined,
       voiceClone: clone.payload,
     });
+    setRevoiceDraftEntry(null);
+    setRevoiceDraftText('');
     setAudioError(false);
+  };
+
+  const handleRevoiceAudioHistoryEntry = (entry: AudioHistoryEntry) => {
+    startRevoiceAudioHistoryEntry(entry, undefined, true);
+  };
+
+  const handleEditRevoiceAudioHistoryEntry = async (entry: AudioHistoryEntry) => {
+    if (!notebookId) return;
+    if (!entry.script_available && !entry.script_text?.trim()) {
+      alert('Revoice indisponible pour cet ancien audio : le script parlé n’a pas été stocké. Régénère une fois cet audio, puis Revoice sera disponible.');
+      return;
+    }
+    setRevoiceDraftEntry(entry);
+    setRevoiceDraftText(entry.script_text || '');
+    setIsLoadingRevoiceScript(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('revoice-audio-overview', {
+        body: {
+          action: 'get-script',
+          notebookId,
+          audioHistoryId: entry.id,
+        },
+      });
+      if (error) throw error;
+      const scriptText = String((data as any)?.scriptText || '').trim();
+      if (!scriptText) throw new Error('Script vide ou indisponible.');
+      setRevoiceDraftText(scriptText);
+    } catch (error) {
+      console.error('Failed to load revoice script', error);
+      setRevoiceDraftEntry(null);
+      setRevoiceDraftText('');
+      alert('Impossible de charger le texte de cet audio.');
+    } finally {
+      setIsLoadingRevoiceScript(false);
+    }
+  };
+
+  const handleSubmitEditedRevoice = () => {
+    if (!revoiceDraftEntry) return;
+    const text = revoiceDraftText.trim();
+    if (!text) {
+      alert('Le texte Revoice ne peut pas être vide.');
+      return;
+    }
+    startRevoiceAudioHistoryEntry(revoiceDraftEntry, text, false);
   };
 
   const handlePreviewVoice = async (voice: string) => {
@@ -1627,10 +1683,22 @@ const StudioSidebar = ({
                       className={`mt-0.5 rounded p-1 ${entry.script_available || entry.script_text ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' : 'text-gray-300 cursor-not-allowed'}`}
                       onClick={(event) => {
                         event.stopPropagation();
+                        handleEditRevoiceAudioHistoryEntry(entry);
+                      }}
+                      disabled={!(entry.script_available || entry.script_text) || audioIsGenerating || isRevoicing || isAutoRefreshing || isLoadingRevoiceScript}
+                      title={entry.script_available || entry.script_text ? 'Modifier le texte puis Revoice avec les voix sélectionnées' : 'Texte indisponible pour cet ancien audio'}
+                    >
+                      {isLoadingRevoiceScript && revoiceDraftEntry?.id === entry.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Edit className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      className={`mt-0.5 rounded p-1 ${entry.script_available || entry.script_text ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' : 'text-gray-300 cursor-not-allowed'}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
                         handleRevoiceAudioHistoryEntry(entry);
                       }}
                       disabled={!(entry.script_available || entry.script_text) || audioIsGenerating || isRevoicing || isAutoRefreshing}
-                      title={entry.script_available || entry.script_text ? 'Revoice avec les voix sélectionnées ci-dessus, sans réécrire le script' : 'Revoice indisponible : script non stocké pour cet ancien audio'}
+                      title={entry.script_available || entry.script_text ? 'Revoice avec les voix sélectionnées ci-dessus, sans modifier le script' : 'Revoice indisponible : script non stocké pour cet ancien audio'}
                     >
                       {isRevoicing && entry.selected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                     </button>
@@ -1647,6 +1715,34 @@ const StudioSidebar = ({
                     </button>
                   </div>
                 </div>)}
+              </div>
+            </div>}
+
+            {revoiceDraftEntry && <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-amber-950">Modifier le texte du Revoice</p>
+                  <p className="text-[11px] text-amber-800">Le texte ci-dessous sera synthétisé tel quel et stocké dans la nouvelle entrée d’historique.</p>
+                </div>
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2" onClick={() => {
+                  setRevoiceDraftEntry(null);
+                  setRevoiceDraftText('');
+                }} disabled={audioIsGenerating || isRevoicing}>
+                  Annuler
+                </Button>
+              </div>
+              <Textarea
+                value={revoiceDraftText}
+                onChange={(event) => setRevoiceDraftText(event.target.value)}
+                disabled={isLoadingRevoiceScript || audioIsGenerating || isRevoicing}
+                className="min-h-[220px] bg-white text-xs leading-relaxed"
+                placeholder={isLoadingRevoiceScript ? 'Chargement du script...' : 'Texte à lire par le Revoice'}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-amber-800">{revoiceDraftText.trim().length} caractère{revoiceDraftText.trim().length > 1 ? 's' : ''} · voix sélectionnées ci-dessus</p>
+                <Button type="button" size="sm" className="h-8 bg-slate-900 text-white hover:bg-slate-800" onClick={handleSubmitEditedRevoice} disabled={isLoadingRevoiceScript || audioIsGenerating || isRevoicing || !revoiceDraftText.trim()}>
+                  {isRevoicing ? <><Loader2 className="h-4 w-4 mr-1 animate-spin" />Revoice...</> : 'Revoice avec ce texte'}
+                </Button>
               </div>
             </div>}
         </Card>

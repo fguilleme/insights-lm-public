@@ -29,6 +29,7 @@ export interface RevoiceAudioOverviewOptions {
   speaker1Voice?: string;
   speaker2Voice?: string;
   voice?: string;
+  scriptText?: string;
   voiceClone?: {
     engine: 'qwen-tts-clone' | 'fish-speech-local' | 'xtts-v2' | 'f5-tts';
     name: string;
@@ -132,7 +133,7 @@ export const useAudioOverview = (notebookId?: string) => {
 
 
   const revoiceAudioOverview = useMutation({
-    mutationFn: async ({ notebookId, audioHistoryId, voice, podcastType, speaker1Voice, speaker2Voice, voiceClone }: RevoiceAudioOverviewOptions) => {
+    mutationFn: async ({ notebookId, audioHistoryId, voice, podcastType, speaker1Voice, speaker2Voice, scriptText, voiceClone }: RevoiceAudioOverviewOptions) => {
       setIsGenerating(true);
       setGenerationStatus('generating');
 
@@ -144,6 +145,7 @@ export const useAudioOverview = (notebookId?: string) => {
           podcastType,
           speaker1Voice,
           speaker2Voice,
+          scriptText,
           voiceClone,
         }
       });
