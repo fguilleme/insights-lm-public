@@ -44,6 +44,16 @@ export const useAudioOverview = (notebookId?: string) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  const refreshNotebookAudioQueries = () => {
+    // The notebook page reads ['notebook', notebookId], while the sidebar/list
+    // reads ['notebooks', userId]. Prefix invalidation alone is not reliable
+    // enough for the revoice worker path, so refresh both families explicitly.
+    queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+    if (notebookId) queryClient.invalidateQueries({ queryKey: ['notebook', notebookId] });
+    queryClient.refetchQueries({ queryKey: ['notebooks'], type: 'active' });
+    if (notebookId) queryClient.refetchQueries({ queryKey: ['notebook', notebookId], type: 'active' });
+  };
+
   // Set up realtime subscription for notebook updates
   useEffect(() => {
     if (!notebookId) return;
@@ -70,7 +80,7 @@ export const useAudioOverview = (notebookId?: string) => {
               setIsGenerating(false);
               // Quiet success path: the UI already shows the new audio/history.
               // Avoid toast spam on realtime refreshes and audio selection.
-              queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+              refreshNotebookAudioQueries();
             } else if (newData.audio_overview_generation_status === 'failed') {
               setIsGenerating(false);
               toast({
@@ -98,7 +108,7 @@ export const useAudioOverview = (notebookId?: string) => {
     const poll = async () => {
       const { data, error } = await supabase
         .from('notebooks')
-        .select('audio_overview_generation_status,audio_overview_url')
+        .select('audio_overview_generation_status,audio_overview_url,audio_overview_pending,audio_overview_history')
         .eq('id', notebookId)
         .single();
       if (cancelled || error || !data) return;
@@ -106,7 +116,9 @@ export const useAudioOverview = (notebookId?: string) => {
       setGenerationStatus(status || null);
       if (status === 'completed' || status === 'failed') {
         setIsGenerating(false);
-        queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+        refreshNotebookAudioQueries();
+      } else {
+        refreshNotebookAudioQueries();
       }
     };
     const interval = window.setInterval(poll, 4000);
@@ -188,7 +200,7 @@ export const useAudioOverview = (notebookId?: string) => {
     },
     onSuccess: (data, variables) => {
       console.log('Audio revoice completed successfully:', data, variables);
-      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+      refreshNotebookAudioQueries();
     },
     onError: (error) => {
       console.error('Audio revoice failed:', error);
@@ -223,7 +235,7 @@ export const useAudioOverview = (notebookId?: string) => {
     onSuccess: (data, variables) => {
       console.log('Audio URL refreshed successfully:', data);
       // Invalidate queries to refresh the UI with new URL
-      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+      refreshNotebookAudioQueries();
       
       if (!variables.silent) {
         setIsAutoRefreshing(false);

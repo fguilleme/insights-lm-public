@@ -434,17 +434,22 @@ const StudioSidebar = ({
   const hasValidAudio = notebook?.audio_overview_url && !checkAudioExpiry(notebook.audio_url_expires_at);
   const hasValidVideo = notebook?.video_overview_url && !checkVideoExpiry(notebook.video_url_expires_at);
   const notebookAudioStatus = notebook?.audio_overview_generation_status;
+  const audioPending = (notebook as any)?.audio_overview_pending;
+  const hasRevoicePending = notebookAudioStatus === 'generating'
+    && Boolean(audioPending && typeof audioPending === 'object' && (audioPending as any).revoice_of);
   const hasSelectedCompletedAudio = Boolean(
     selectedAudioHistory?.audio_url &&
     (selectedAudioHistory.status || 'completed') === 'completed'
   );
-  const currentStatus = notebookAudioStatus === 'generating'
-    && notebook?.audio_overview_url
-    && hasSelectedCompletedAudio
-    ? 'completed'
-    : notebookAudioStatus === 'failed' || notebookAudioStatus === 'completed'
-      ? notebookAudioStatus
-      : generationStatus || notebookAudioStatus;
+  const currentStatus = hasRevoicePending
+    ? 'generating'
+    : notebookAudioStatus === 'generating'
+      && notebook?.audio_overview_url
+      && hasSelectedCompletedAudio
+      ? 'completed'
+      : notebookAudioStatus === 'failed' || notebookAudioStatus === 'completed'
+        ? notebookAudioStatus
+        : generationStatus || notebookAudioStatus;
   const audioIsGenerating = currentStatus === 'generating' || (isGenerating && currentStatus !== 'failed' && currentStatus !== 'completed');
   const audioGenerationUpdatedAt = notebook?.updated_at ? new Date(notebook.updated_at).getTime() : null;
   const audioGenerationAgeMs = audioGenerationUpdatedAt === null ? null : Date.now() - audioGenerationUpdatedAt;
