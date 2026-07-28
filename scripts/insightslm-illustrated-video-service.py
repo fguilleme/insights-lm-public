@@ -141,7 +141,7 @@ def strip_known_style_hints(description: str) -> str:
     result = _strip_before_marker(result, ("visual scene in English:", "scene:"))
     # Cut trailing generic prompt boilerplate after the actual scene.
     result = re.split(
-        r",\s*(?:single clear scene|strong composition|expressive lighting|show concrete people|keep each slide|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b",
+        r"(?:[;,]\s*)?(?:single clear frame|single clear scene|preserve the scene facts|strong composition|expressive lighting|show concrete people|keep each slide|no readable text|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b",
         result,
         maxsplit=1,
         flags=re.IGNORECASE,

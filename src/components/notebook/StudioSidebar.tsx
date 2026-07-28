@@ -179,7 +179,7 @@ const cleanVisibleImageDescription = (value?: string | null) => {
     const pos = lower.lastIndexOf(marker);
     if (pos >= 0) text = text.slice(pos + marker.length).trim();
   }
-  text = text.split(/,\s*(?:single clear scene|strong composition|expressive lighting|show concrete people|keep each slide|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b/i)[0];
+  text = text.split(/(?:[;,]\s*)?(?:single clear frame|single clear scene|preserve the scene facts|strong composition|expressive lighting|show concrete people|keep each slide|no readable text|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b/i)[0];
   text = text
     .replace(/\b(?:portrait\s+9:16\s+vertical\s+composition|landscape\s+16:9\s+widescreen\s+composition)\b,?\s*/gi, '')
     .replace(/\btopic\s*:\s*[^,]{0,140},\s*/gi, '')

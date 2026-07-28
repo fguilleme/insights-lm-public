@@ -67,6 +67,17 @@ class PromptNormalizationTest(unittest.TestCase):
             second,
         )
 
+    def test_visible_description_drops_single_clear_frame_boilerplate(self) -> None:
+        dirty = (
+            "A woman in an archive holding a map; single clear frame, preserve the scene facts, "
+            "no readable text;; single clear frame, preserve the scene facts, no readable text"
+        )
+
+        self.assertEqual(
+            MODULE.styled_slide_description(dirty, "illustration", "landscape"),
+            "A woman in an archive holding a map",
+        )
+
     def test_style_profiles_are_visually_distinct_and_mutually_exclusive(self) -> None:
         scene = "a scientist at a cluttered desk in a rain-soaked laboratory with papers and glassware"
 
