@@ -180,8 +180,10 @@ def strip_known_style_hints(description: str) -> str:
 
 
 def styled_slide_description(description: str, style: str, aspect: str, custom_style_prompt: str = "") -> str:
-    """Store a human-visible description that reflects the selected style and format."""
-    return build_style_prompt(description, style, aspect, custom_style_prompt=custom_style_prompt)
+    """Return only the human-visible scene description, never model style/instructions."""
+    cleaned = strip_known_style_hints(description)
+    cleaned = re.sub(r"\s+", " ", cleaned or "").strip(" ,")
+    return cleaned or "Image documentaire sobre liée à ce passage audio"
 
 
 STYLE_PRESETS = {
@@ -1808,6 +1810,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
                     "image_url": preview_url,
                     "image_storage_path": image_storage_path,
                     "description": styled_slide_description(prompt, style, aspect),
+                    "image_prompt": prompt,
                     "text": aligned[i].get("text", ""),
                     "provider": provider,
                     "style": style,
@@ -1839,6 +1842,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
                 "image_url": preview_url,
                 "image_storage_path": image_storage_path,
                 "description": styled_slide_description(prompt, style, aspect),
+                "image_prompt": prompt,
                 "text": aligned[i].get("text", ""),
                 "provider": "Pillow",
                 "style": style,
@@ -2945,7 +2949,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             visual_description = strip_known_style_hints(description)
             image_prompt = build_style_prompt(visual_description, style, aspect)
-            stored_description = image_prompt
+            stored_description = styled_slide_description(visual_description, style, aspect)
             while len(slides) <= index:
                 slides.append(_coerce_slide_variants({"index": len(slides), "image_url": "", "description": "", "text": "", "provider": "", "image_variants": [], "motion_variants": []}))
             base_slide = _coerce_slide_variants(slides[index])
@@ -2997,6 +3001,7 @@ class Handler(BaseHTTPRequestHandler):
                         "image_storage_path": image_storage_path,
                         "provider": provider,
                         "description": stored_description,
+                        "image_prompt": image_prompt,
                         "style": style,
                         "aspect": aspect,
                         "image_provider": image_provider,
@@ -3008,6 +3013,7 @@ class Handler(BaseHTTPRequestHandler):
                         **base_slide,
                         "index": index,
                         "description": stored_description,
+                        "image_prompt": image_prompt,
                         "provider": provider,
                         "style": style,
                         "aspect": aspect,

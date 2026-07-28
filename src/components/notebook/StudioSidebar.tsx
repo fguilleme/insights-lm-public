@@ -119,6 +119,7 @@ type SlideImageVariant = {
   image_provider?: string;
   image_model?: string;
   image_steps?: number | null;
+  image_prompt?: string;
   error_message?: string;
 };
 
@@ -144,6 +145,7 @@ type VideoSlideHistory = {
   image_provider?: string;
   image_model?: string;
   image_steps?: number | null;
+  image_prompt?: string;
   error_message?: string;
   image_url?: string;
   image_storage_path?: string;
@@ -166,6 +168,28 @@ const formatDateTime = (value?: string | null) => {
   } catch {
     return value;
   }
+};
+
+const cleanVisibleImageDescription = (value?: string | null) => {
+  let text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const markers = ['visual scene in english:', 'scene:'];
+  const lower = text.toLowerCase();
+  for (const marker of markers) {
+    const pos = lower.lastIndexOf(marker);
+    if (pos >= 0) text = text.slice(pos + marker.length).trim();
+  }
+  text = text.split(/,\s*(?:single clear scene|strong composition|expressive lighting|show concrete people|keep each slide|no typography|no letters|no readable words|no captions|no subtitles|no labels|no signs|no watermark|no user interface|no poster text|no diagrams|no text blocks)\b/i)[0];
+  text = text
+    .replace(/\b(?:portrait\s+9:16\s+vertical\s+composition|landscape\s+16:9\s+widescreen\s+composition)\b,?\s*/gi, '')
+    .replace(/\btopic\s*:\s*[^,]{0,140},\s*/gi, '')
+    .replace(/\bhigh quality cinematic documentary illustration\b,?\s*/gi, '')
+    .replace(/^(visual style|style|image style)\s*:\s*/i, '')
+    .replace(/(?:^|,\s*)(?:and\s+)?(?:no\s+)?(?:typography|letters|readable words|captions|subtitles|labels|signs|watermark|user interface|poster text|diagrams|text blocks)\b[^,]*(?=,|$)/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^\s*,\s*|\s*,\s*$/g, '')
+    .trim();
+  return text;
 };
 
 
@@ -220,7 +244,8 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
       image_url: variant.image_url || '',
       image_storage_path: variant.image_storage_path || variant.storage_path || '',
       provider: variant.provider || '',
-      description: variant.description || '',
+      description: cleanVisibleImageDescription(variant.description || variant.image_prompt || ''),
+      image_prompt: variant.image_prompt || '',
       style: variant.style || base.style || '',
       aspect: variant.aspect || base.aspect || 'landscape',
       image_provider: variant.image_provider || base.image_provider || '',
@@ -238,7 +263,8 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
       image_url: base.image_url,
       image_storage_path: base.image_storage_path || '',
       provider: base.provider || '',
-      description: base.description || '',
+      description: cleanVisibleImageDescription(base.description || base.image_prompt || ''),
+      image_prompt: base.image_prompt || '',
       style: base.style || '',
       aspect: base.aspect || 'landscape',
       image_provider: base.image_provider || '',
@@ -288,7 +314,8 @@ const normalizeSlideHistory = (slide: any, index: number): VideoSlideHistory => 
     id: slideId,
     index,
     status: base.status || selectedImage?.status || 'ready',
-    description: base.description || selectedImage?.description || '',
+    description: cleanVisibleImageDescription(base.description || selectedImage?.description || base.image_prompt || selectedImage?.image_prompt || ''),
+    image_prompt: base.image_prompt || selectedImage?.image_prompt || '',
     text: base.text || '',
     provider: selectedImage?.provider || base.provider || '',
     style: selectedImage?.style || base.style || '',
@@ -621,9 +648,23 @@ const StudioSidebar = ({
     if (!hasPendingSlide) return;
     const interval = setInterval(() => {
       queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+      if (notebookId) queryClient.invalidateQueries({ queryKey: ['notebook', notebookId] });
     }, 3000);
     return () => clearInterval(interval);
-  }, [videoSlides, locallyRegeneratingSlides, locallyAnimatingSlides, queryClient]);
+  }, [videoSlides, locallyRegeneratingSlides, locallyAnimatingSlides, queryClient, notebookId]);
+
+  useEffect(() => {
+    if (!notebookId || !hasRevoicePending) return;
+    const refetchRevoiceNotebook = () => {
+      queryClient.invalidateQueries({ queryKey: ['notebooks'] });
+      queryClient.invalidateQueries({ queryKey: ['notebook', notebookId] });
+      queryClient.refetchQueries({ queryKey: ['notebooks'], type: 'active' });
+      queryClient.refetchQueries({ queryKey: ['notebook', notebookId], type: 'active' });
+    };
+    refetchRevoiceNotebook();
+    const interval = setInterval(refetchRevoiceNotebook, 3000);
+    return () => clearInterval(interval);
+  }, [notebookId, hasRevoicePending, queryClient]);
 
   const handleRegenerateCurrentSlide = async () => {
     if (!notebookId || !currentSlide) return;
