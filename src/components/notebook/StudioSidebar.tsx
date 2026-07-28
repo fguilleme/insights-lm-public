@@ -638,6 +638,7 @@ const StudioSidebar = ({
   }, [notebookVideoSlides]);
 
   useEffect(() => {
+    const videoGenerationActive = currentVideoStatus === 'generating' || isGeneratingVideo || isRemixingVideo;
     const hasPendingSlide = videoSlides.some((slide: any) =>
       !slide?.error_message && (
         slide?.status === 'pending_regeneration' ||
@@ -645,13 +646,17 @@ const StudioSidebar = ({
         slide?.motion_status === 'generating'
       )
     ) || Object.keys(locallyRegeneratingSlides).length > 0 || Object.keys(locallyAnimatingSlides).length > 0;
-    if (!hasPendingSlide) return;
-    const interval = setInterval(() => {
+    if (!notebookId || (!videoGenerationActive && !hasPendingSlide)) return;
+    const refetchVideoNotebook = () => {
       queryClient.invalidateQueries({ queryKey: ['notebooks'] });
-      if (notebookId) queryClient.invalidateQueries({ queryKey: ['notebook', notebookId] });
-    }, 3000);
+      queryClient.invalidateQueries({ queryKey: ['notebook', notebookId] });
+      queryClient.refetchQueries({ queryKey: ['notebooks'], type: 'active' });
+      queryClient.refetchQueries({ queryKey: ['notebook', notebookId], type: 'active' });
+    };
+    refetchVideoNotebook();
+    const interval = setInterval(refetchVideoNotebook, 3000);
     return () => clearInterval(interval);
-  }, [videoSlides, locallyRegeneratingSlides, locallyAnimatingSlides, queryClient, notebookId]);
+  }, [notebookId, currentVideoStatus, isGeneratingVideo, isRemixingVideo, videoSlides, locallyRegeneratingSlides, locallyAnimatingSlides, queryClient]);
 
   useEffect(() => {
     if (!notebookId || !hasRevoicePending) return;
@@ -787,6 +792,10 @@ const StudioSidebar = ({
           custom_style_prompt: selectedVideoStyle === 'custom' ? customVideoStyle.trim() : '',
           aspect: selectedVideoAspect || notebook?.video_overview_aspect || 'landscape',
           interval_seconds: Number(selectedVideoInterval || notebook?.video_overview_interval_seconds || 30),
+          audio_history_id: selectedAudioHistory?.id || '',
+          source_audio_history_id: selectedAudioHistory?.id || '',
+          audio_path: selectedAudioHistory?.audio_path || '',
+          audio_url: selectedAudioHistory?.audio_url || notebook?.audio_overview_url || '',
           slides: videoSlides,
         }),
       });

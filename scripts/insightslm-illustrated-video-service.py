@@ -2714,7 +2714,7 @@ def remix_video_from_existing_assets(payload: dict[str, Any]) -> bytes:
             index = int(slide.get("index", pos - 1))
             img_path = work / f"slide_{index:04d}.jpg"
             update_progress(notebook_id, f"Téléchargement image {pos}/{total}")
-            download_selected_slide_image(notebook_id, base_slide, index, img_path)
+            download_selected_slide_image(notebook_id, slide, index, img_path)
             # Normalize any odd storage object into expected JPEG dimensions.
             pil_img = Image.open(img_path).convert("RGB")
             target_w, target_h = ((1920, 1080) if aspect == "landscape" else (1080, 1920))
