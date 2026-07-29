@@ -655,6 +655,36 @@ def _video_filter(aspect: str) -> str:
     )
 
 
+def _env_int(name: str, default: int, min_value: int, max_value: int) -> int:
+    try:
+        value = int(str(os.environ.get(name, default)).strip())
+    except Exception:
+        value = default
+    return max(min_value, min(max_value, value))
+
+
+def _x264_args() -> list[str]:
+    """Small, browser-compatible H.264 defaults; override via env if needed."""
+    crf = _env_int("VIDEO_FFMPEG_CRF", 34, 18, 40)
+    fps = _env_int("VIDEO_FFMPEG_FPS", 15, 8, 30)
+    preset = str(os.environ.get("VIDEO_FFMPEG_PRESET", "slow")).strip() or "slow"
+    profile = str(os.environ.get("VIDEO_FFMPEG_PROFILE", "main")).strip() or "main"
+    return [
+        "-c:v", "libx264",
+        "-preset", preset,
+        "-crf", str(crf),
+        "-profile:v", profile,
+        "-pix_fmt", "yuv420p",
+        "-r", str(fps),
+    ]
+
+
+def _aac_args() -> list[str]:
+    bitrate = str(os.environ.get("VIDEO_FFMPEG_AUDIO_BITRATE", "48k")).strip() or "48k"
+    sample_rate = str(_env_int("VIDEO_FFMPEG_AUDIO_RATE", 24000, 16000, 48000))
+    return ["-c:a", "aac", "-b:a", bitrate, "-ac", "1", "-ar", sample_rate]
+
+
 def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, interval: int, out: Path) -> bytes:
     """Assemble an MP4 slideshow whose container/video duration matches the audio."""
     if not images:
@@ -676,8 +706,8 @@ def assemble_video_from_images(audio: Path, images: list[Path], aspect: str, int
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
         "-i", str(audio),
         "-vf", vf, "-t", f"{audio_len:.3f}",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
-        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        *_x264_args(),
+        *_aac_args(), "-movflags", "+faststart",
         str(out)
     ], timeout=900)
     logging.info("Video assembled: %d bytes duration=%.3fs slides=%d slide_duration=%.3fs", out.stat().st_size, audio_len, len(images), slide_duration)
@@ -719,13 +749,13 @@ def assemble_video_from_slide_media(audio: Path, media: list[dict[str, Path | No
             run([
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-i", str(clip_path),
-                "-vf", vf, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                "-vf", vf, "-an", *_x264_args(),
                 str(forward),
             ], timeout=900)
             run([
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-i", str(forward),
-                "-vf", "reverse", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                "-vf", "reverse", "-an", *_x264_args(),
                 str(reverse),
             ], timeout=900)
 
@@ -743,7 +773,7 @@ def assemble_video_from_slide_media(audio: Path, media: list[dict[str, Path | No
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-i", str(pingpong_long),
                 "-t", f"{slide_duration:.6f}",
-                "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                "-an", *_x264_args(),
                 str(seg),
             ], timeout=900)
         elif image_path:
@@ -751,7 +781,7 @@ def assemble_video_from_slide_media(audio: Path, media: list[dict[str, Path | No
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-loop", "1", "-i", str(image_path),
                 "-t", f"{slide_duration:.6f}",
-                "-vf", vf, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+                "-vf", vf, "-an", *_x264_args(),
                 str(seg),
             ], timeout=300)
         else:
@@ -771,7 +801,7 @@ def assemble_video_from_slide_media(audio: Path, media: list[dict[str, Path | No
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
         "-i", str(stitched), "-i", str(audio),
         "-t", f"{audio_len:.3f}",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        "-c:v", "copy", *_aac_args(), "-movflags", "+faststart",
         str(out),
     ], timeout=900)
     logging.info(
