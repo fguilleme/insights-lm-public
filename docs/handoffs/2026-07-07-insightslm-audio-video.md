@@ -12,7 +12,7 @@ Aucun secret ni token signé ne doit être committé. Les URLs Supabase signées
 ## Dépôts concernés
 
 ### Repo public source
-`/home/francois/insightslm-local/insights-lm-public`
+`/home/francois/projects/insightslm-local/insights-lm-public`
 
 Fichiers modifiés principaux :
 - `src/components/notebook/StudioSidebar.tsx`
@@ -24,7 +24,7 @@ Fichiers modifiés principaux :
 - `scripts/insightslm-illustrated-video-service.py`
 
 ### Repo package compose
-`/home/francois/insightslm-local/local-ai-packaged`
+`/home/francois/projects/insightslm-local/local-ai-packaged`
 
 Fichier modifié :
 - `docker-compose.yml`
@@ -32,7 +32,7 @@ Fichier modifié :
 But : connecter `insightslm` au réseau Docker `localai_default` via réseau externe `supabase_backend` pour que nginx puisse proxifier `/supabase/` vers `supabase-kong:8000`.
 
 ### Sous-repo package frontend/runtime
-`/home/francois/insightslm-local/local-ai-packaged/insights-lm-local-package`
+`/home/francois/projects/insightslm-local/local-ai-packaged/insights-lm-local-package`
 
 Copies package synchronisées :
 - `Dockerfile`
@@ -136,13 +136,13 @@ Dans compose :
 
 Build frontend source :
 ```bash
-cd /home/francois/insightslm-local/insights-lm-public
+cd /home/francois/projects/insightslm-local/insights-lm-public
 npm run build
 ```
 
 Déployer workflow n8n :
 ```bash
-docker cp /home/francois/insightslm-local/insights-lm-public/n8n/InsightsLM___Podcast_Generation.json n8n:/tmp/InsightsLM___Podcast_Generation.json
+docker cp /home/francois/projects/insightslm-local/insights-lm-public/n8n/InsightsLM___Podcast_Generation.json n8n:/tmp/InsightsLM___Podcast_Generation.json
 docker exec n8n n8n import:workflow --input=/tmp/InsightsLM___Podcast_Generation.json
 docker exec n8n n8n update:workflow --id=W0YFlfO8W9mO09wb --active=true
 docker restart n8n
@@ -150,14 +150,14 @@ docker restart n8n
 
 Déployer Edge Function audio live :
 ```bash
-install -m 0644 /home/francois/insightslm-local/insights-lm-public/supabase/functions/generate-audio-overview/index.ts \
-  /home/francois/insightslm-local/local-ai-packaged/supabase/docker/volumes/functions/generate-audio-overview/index.ts
+install -m 0644 /home/francois/projects/insightslm-local/insights-lm-public/supabase/functions/generate-audio-overview/index.ts \
+  /home/francois/projects/insightslm-local/local-ai-packaged/supabase/docker/volumes/functions/generate-audio-overview/index.ts
 docker restart supabase-edge-functions
 ```
 
 Rebuild frontend package :
 ```bash
-cd /home/francois/insightslm-local/local-ai-packaged
+cd /home/francois/projects/insightslm-local/local-ai-packaged
 docker compose build --no-cache insightslm
 docker compose up -d --force-recreate insightslm
 ```
