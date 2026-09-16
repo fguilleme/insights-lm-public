@@ -367,7 +367,7 @@ const StudioSidebar = ({
   const [isCreatingVoiceClone, setIsCreatingVoiceClone] = useState(false);
   const [voiceCloneProfiles, setVoiceCloneProfiles] = useState<VoiceCloneProfile[]>(() => loadStoredVoiceClones());
   const voiceCloneFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [selectedTextModel, setSelectedTextModel] = useState('qwen3:8b-q4_K_M');
+  const [selectedTextModel, setSelectedTextModel] = useState('ani-gemma4-12b:latest');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [customVideoStyle, setCustomVideoStyle] = useState('Calligraphy chinoises');
@@ -908,8 +908,10 @@ const StudioSidebar = ({
   };
 
   const textModelOptions = [
-    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — défaut rapide' },
-    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 — lourd/lent' },
+    { value: 'ani-gemma4-12b:latest', label: 'Ani Gemma 4 12B — défaut conseillé' },
+    { value: 'ani-gemma4-30b:latest', label: 'Ani Gemma 4 30B — qualité, plus lent' },
+    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — rapide' },
+    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 historique — lourd/lent' },
     { value: 'qwythos:9b-q4', label: 'Qwythos 9B' },
     { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
     { value: 'brianmatzelle/qwen3-coder-heretic:30b', label: 'Qwen3 Coder 30B — lourd' },
@@ -1545,17 +1547,6 @@ const StudioSidebar = ({
             {audioHistory.length > 0 && <span className="text-[11px] text-gray-500">{audioHistory.length} audio{audioHistory.length > 1 ? 's' : ''}</span>}
           </div>
 
-          {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing && <AudioPlayer
-              audioUrl={notebook.audio_overview_url} 
-              title={podcastType === 'interview' ? 'Interview' : podcastType === 'conversation' ? 'Conversation à deux voix' : 'Narration à une voix'}
-              notebookId={notebookId} 
-              expiresAt={notebook.audio_url_expires_at} 
-              onError={handleAudioError} 
-              onRetry={handleAudioRéessayer} 
-              onDeleted={handleAudioDeleted}
-              onUrlRefresh={handleUrlRefresh}
-              onDelete={handleDeleteSelectedAudio}
-            />}
             <Card className="p-1.5 sm:p-2 border border-gray-200 mt-2">
               <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
                 <div className="min-w-0">
@@ -1578,6 +1569,20 @@ const StudioSidebar = ({
               {getStatusDisplay() && <div className="flex items-center gap-2 mb-2 px-2 py-1 rounded-md bg-slate-50">
                 {getStatusDisplay()!.icon}
                 <p className="text-xs text-slate-900 truncate">{getStatusDisplay()!.text} · {getStatusDisplay()!.description}</p>
+              </div>}
+
+              {hasValidAudio && !audioError && currentStatus !== 'generating' && !isAutoRefreshing && <div className="mb-2">
+                <AudioPlayer
+                  audioUrl={notebook.audio_overview_url}
+                  title={podcastType === 'interview' ? 'Interview' : podcastType === 'conversation' ? 'Conversation à deux voix' : 'Narration à une voix'}
+                  notebookId={notebookId}
+                  expiresAt={notebook.audio_url_expires_at}
+                  onError={handleAudioError}
+                  onRetry={handleAudioRéessayer}
+                  onDeleted={handleAudioDeleted}
+                  onUrlRefresh={handleUrlRefresh}
+                  onDelete={handleDeleteSelectedAudio}
+                />
               </div>}
 
               {audioError && <div className="flex items-center gap-2 mb-2 p-2 bg-red-50 rounded-md">

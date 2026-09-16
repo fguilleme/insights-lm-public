@@ -69,6 +69,8 @@ serve(async (req) => {
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
     const allowedTextModels = new Set([
+      'ani-gemma4-12b:latest',
+      'ani-gemma4-30b:latest',
       'qwythos:9b-q4',
       'qwen3.6-uncensored-tools:latest',
       'qwen3:8b-q4_K_M',
@@ -77,7 +79,7 @@ serve(async (req) => {
     ])
     let selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
       ? textModel
-      : 'qwen3:8b-q4_K_M'
+      : 'ani-gemma4-12b:latest'
     
     if (!notebookId) {
       return new Response(
@@ -133,7 +135,7 @@ serve(async (req) => {
     }
 
     if (selectedVoiceClone) {
-      selectedTextModel = 'qwen3:8b-q4_K_M'
+      selectedTextModel = 'ani-gemma4-12b:latest'
     }
 
     const { data: sources, error: sourcesError } = await supabase
