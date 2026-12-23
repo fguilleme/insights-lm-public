@@ -6,15 +6,18 @@ Pipeline:
   1. Download audio
   2. Transcribe with faster-whisper (CPU, tiny/base model)
   3. Split transcript into segments aligned with the requested interval
-  4. For each segment, ask Ollama LLM to generate an image prompt
+  4. For each segment, ask the local PolyStrata LLM to generate an image prompt
   5. Generate images via FAL.ai (FLUX 2) for real illustrations,
      or fall back to Pillow typographic panels
   6. Assemble MP4 with ffmpeg (image slideshow + audio)
 
 Environment:
   FAL_KEY          – API key for FAL.ai image generation (required for AI images)
-  OLLAMA_URL       – Ollama API endpoint (default: http://127.0.0.1:11434)
-  OLLAMA_MODEL     – Model name for prompt generation (default: qwythos:9b-q4)
+  POLYSTRATA_BASE_URL – OpenAI-compatible PolyStrata endpoint
+                        (default: http://127.0.0.1:8081/v1)
+  POLYSTRATA_MODEL    – Model name for prompt generation
+                        (default: qwen4-35b-a3b-abliterated-ud-q4_k_xl)
+  POLYSTRATA_API_KEY  – Optional local API key
   WHISPER_MODEL    – Whisper model size (default: base)
   WHISPER_VENV     – Path to Python venv with faster-whisper (default: ComfyUI .venv)
 """
@@ -88,6 +91,57 @@ COMFY_FLUX2_BLUEPRINT = os.environ.get(
 COMFY_OUTPUT_DIR = Path(os.environ.get("COMFY_OUTPUT_DIR", "/home/francois/comfy/ComfyUI/output"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+POLYSTRATA_DEFAULT_BASE_URL = "http://127.0.0.1:8081/v1"
+POLYSTRATA_DEFAULT_MODEL = "qwen4-35b-a3b-abliterated-ud-q4_k_xl"
+
+
+def _polystrata_chat_completion(
+    system_message: str,
+    user_message: str,
+    *,
+    max_tokens: int,
+    temperature: float,
+    timeout: int,
+) -> str:
+    """Call the already-loaded local PolyStrata model through its OpenAI API."""
+    base_url = (os.environ.get("POLYSTRATA_BASE_URL") or POLYSTRATA_DEFAULT_BASE_URL).rstrip("/")
+    model = (os.environ.get("POLYSTRATA_MODEL") or POLYSTRATA_DEFAULT_MODEL).strip()
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_message},
+            {"role": "user", "content": user_message},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }).encode()
+    headers = {"Content-Type": "application/json"}
+    api_key = (os.environ.get("POLYSTRATA_API_KEY") or "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=payload,
+        headers=headers,
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read().decode())
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"PolyStrata response missing chat content: {data!r}") from exc
+    if isinstance(content, list):
+        content = "".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    content = str(content or "").strip()
+    if not content:
+        raise RuntimeError("PolyStrata returned empty chat content")
+    return content
 
 CANCELLED_VIDEO_IDS: set[str] = set()
 CANCELLED_LOCK = threading.Lock()
@@ -333,8 +387,6 @@ def _enrich_custom_style_profile(style: str, custom_style_prompt: str = "") -> s
         CUSTOM_STYLE_CACHE[cache_key] = fallback
         return fallback
 
-    ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-    ollama_model = os.environ.get("VIDEO_VISUAL_MODEL") or os.environ.get("OLLAMA_VISUAL_MODEL") or os.environ.get("OLLAMA_MODEL", "qwythos:9b-q4")
     system_msg = (
         "You are a strict art director. Convert a short user style phrase into ONE English style profile for image generation. "
         "Do not describe a scene. Do not include story content. Do not include readable text to render. "
@@ -342,18 +394,15 @@ def _enrich_custom_style_profile(style: str, custom_style_prompt: str = "") -> s
         "If the user asks for calligraphy, ink, Chinese, Japanese, Arabic, or manuscript styles, explicitly say no readable characters/letters/typography unless typography is the actual subject."
     )
     prompt = f"User style phrase: {user_style}\nStyle profile paragraph:"
-    payload = json.dumps({
-        "model": ollama_model,
-        "system": system_msg,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"num_predict": 260, "temperature": 0.25},
-    }).encode()
     try:
-        req = urllib.request.Request(f"{ollama_url}/api/generate", data=payload, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=int(os.environ.get("VIDEO_CUSTOM_STYLE_TIMEOUT", "45"))) as resp:
-            enriched = json.loads(resp.read().decode()).get("response", "")
-        enriched = re.sub(r"\s+", " ", str(enriched)).strip().strip('"')[:1400]
+        enriched = _polystrata_chat_completion(
+            system_msg,
+            prompt,
+            max_tokens=260,
+            temperature=0.25,
+            timeout=int(os.environ.get("VIDEO_CUSTOM_STYLE_TIMEOUT", "45")),
+        )
+        enriched = re.sub(r"\s+", " ", enriched).strip().strip('"')[:1400]
         required = ["medium", "palette", "composition", "avoid"]
         if len(enriched) < 120 or any(token not in enriched.lower() for token in required):
             raise ValueError("custom style profile missing required fields")
@@ -879,7 +928,7 @@ def align_segments_to_intervals(segments: list[dict], interval: int, total_durat
 
 
 # ---------------------------------------------------------------------------
-# LLM prompt generation via Ollama
+# LLM prompt generation via local PolyStrata
 # ---------------------------------------------------------------------------
 
 def _sanitize_image_prompt(prompt: str, style: str, aspect: str, title: str, custom_style_prompt: str = "") -> str:
@@ -897,9 +946,6 @@ def _generate_english_visual_descriptions(
     """Use the local LLM to convert each narration segment into a grounded English visual description."""
     if os.environ.get("VIDEO_LLM_VISUAL_DESCRIPTIONS", "1").lower() in {"0", "false", "no"}:
         return None
-    ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-    # Use a reliable instruction-following model for prompt rewriting; the general narration model may echo French text.
-    ollama_model = os.environ.get("VIDEO_VISUAL_MODEL") or os.environ.get("OLLAMA_VISUAL_MODEL") or "qwen2.5-coder-tools:latest"
     context = re.sub(r"\s+", " ", source_text or "").strip()[:3500]
     total = len(segments)
     descriptions: list[str] = []
@@ -932,18 +978,15 @@ def _generate_english_visual_descriptions(
             f"Narration segment {i}/{total}: {segment_text}\n\n"
             "English visual description:"
         )
-        payload = json.dumps({
-            "model": ollama_model,
-            "system": system_msg,
-            "prompt": prompt,
-            "stream": False,
-            "options": {"num_predict": 220, "temperature": 0.2},
-        }).encode()
         try:
-            req = urllib.request.Request(f"{ollama_url}/api/generate", data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=int(os.environ.get("VIDEO_VISUAL_DESC_TIMEOUT", "75"))) as resp:
-                response_text = json.loads(resp.read().decode()).get("response", "")
-            desc = re.sub(r"\s+", " ", response_text).strip().strip('"')
+            desc = _polystrata_chat_completion(
+                system_msg,
+                prompt,
+                max_tokens=220,
+                temperature=0.2,
+                timeout=int(os.environ.get("VIDEO_VISUAL_DESC_TIMEOUT", "75")),
+            )
+            desc = re.sub(r"\s+", " ", desc).strip().strip('"')
             # Drop common non-answer prefixes if the model adds them.
             desc = re.sub(r"^(English visual description|Description|Prompt)\s*[:\-]\s*", "", desc, flags=re.I).strip()
             bad_scene = re.search(r"\b(futuristic|hologram|holographic|cyberpunk|fantasy|magic|aerial shot|cityscape|Shanghai|Silicon Valley|San Francisco|New York|Tokyo)\b", desc, re.I)
@@ -981,12 +1024,10 @@ def generate_fast_image_prompts(segments: list[dict], style: str, aspect: str, t
 
 
 def generate_image_prompts(segments: list[dict], style: str, aspect: str, title: str, source_text: str = "", custom_style_prompt: str = "", progress_cb=None, cancel_cb=None) -> list[str]:
-    """Ask Ollama LLM to generate an image prompt for each segment unless VIDEO_FAST_PROMPTS is enabled."""
+    """Ask PolyStrata to generate an image prompt for each segment unless VIDEO_FAST_PROMPTS is enabled."""
     if os.environ.get("VIDEO_FAST_PROMPTS", "1").lower() not in {"0", "false", "no"}:
         return generate_fast_image_prompts(segments, style, aspect, title, source_text, custom_style_prompt=custom_style_prompt, progress_cb=progress_cb, cancel_cb=cancel_cb)
 
-    ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-    ollama_model = os.environ.get("OLLAMA_MODEL", "qwythos:9b-q4")
     preset = STYLE_PRESETS.get(style, STYLE_PRESETS["illustration"])
 
     prompts = []
@@ -1032,25 +1073,16 @@ def generate_image_prompts(segments: list[dict], style: str, aspect: str, title:
         )
         user_msg = "\n".join(numbered_texts)
 
-        payload = json.dumps({
-            "model": ollama_model,
-            "system": system_msg,
-            "prompt": user_msg,
-            "stream": False,
-            "options": {"num_predict": 800, "temperature": 0.7},
-        }).encode()
-
-        req = urllib.request.Request(
-            f"{ollama_url}/api/generate",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read().decode())
-                response_text = data.get("response", "")
+            response_text = _polystrata_chat_completion(
+                system_msg,
+                user_msg,
+                max_tokens=800,
+                temperature=0.7,
+                timeout=120,
+            )
         except Exception as e:
-            logging.warning("Ollama call failed for batch %d: %s", batch_start, e)
+            logging.warning("PolyStrata call failed for batch %d: %s", batch_start, e)
             # Fallback: safe English visual prompt, never raw narration text.
             for seg in batch:
                 prompts.append(_sanitize_image_prompt(
@@ -1758,7 +1790,7 @@ def build_video(payload: dict[str, Any]) -> bytes:
 
         # Step 3: Generate image prompts via LLM
         update_progress(notebook_id, f"Génération des descriptions d'images 0/{n}")
-        logging.info("Step 3: Generating image prompts via Ollama LLM...")
+        logging.info("Step 3: Generating image prompts via PolyStrata LLM...")
         prompts = generate_image_prompts(
             aligned,
             style,

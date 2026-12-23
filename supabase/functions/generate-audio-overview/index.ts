@@ -43,7 +43,7 @@ serve(async (req) => {
     console.log('Authenticated user:', user.id)
     // ============ END AUTHORIZATION CHECK ============
 
-    const { notebookId, voice, durationMinutes, speakerMode, podcastType, speaker1Voice, speaker2Voice, textModel, voiceClone } = await req.json()
+    const { notebookId, voice, durationMinutes, speakerMode, podcastType, speaker1Voice, speaker2Voice, voiceClone } = await req.json()
     const allowedVoices = new Set(['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'])
     const selectedPodcastType = ['narration', 'conversation', 'interview'].includes(String(podcastType))
       ? String(podcastType)
@@ -68,18 +68,7 @@ serve(async (req) => {
     const allowedDurations = new Set([2, 3, 5, 12])
     const parsedDuration = Number(durationMinutes)
     const selectedDurationMinutes = allowedDurations.has(parsedDuration) ? parsedDuration : 2
-    const allowedTextModels = new Set([
-      'ani-gemma4-12b:latest',
-      'ani-gemma4-30b:latest',
-      'qwythos:9b-q4',
-      'qwen3.6-uncensored-tools:latest',
-      'qwen3:8b-q4_K_M',
-      'gemma4-uncensored:latest',
-      'brianmatzelle/qwen3-coder-heretic:30b',
-    ])
-    let selectedTextModel = typeof textModel === 'string' && allowedTextModels.has(textModel)
-      ? textModel
-      : 'ani-gemma4-12b:latest'
+    const selectedTextModel = 'qwen4-35b-a3b-abliterated-ud-q4_k_xl'
     
     if (!notebookId) {
       return new Response(
@@ -134,9 +123,6 @@ serve(async (req) => {
       }
     }
 
-    if (selectedVoiceClone) {
-      selectedTextModel = 'ani-gemma4-12b:latest'
-    }
 
     const { data: sources, error: sourcesError } = await supabase
       .from('sources')

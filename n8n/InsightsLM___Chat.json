@@ -106,7 +106,13 @@
     },
     {
       "parameters": {
-        "options": {}
+        "model": "nomic-embed-text",
+        "options": {
+          "batchSize": 1,
+          "encodingFormat": "float",
+          "stripNewLines": false,
+          "timeout": 60000
+        }
       },
       "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
       "typeVersion": 1.2,
@@ -115,11 +121,11 @@
         832
       ],
       "id": "5569f32d-2f1c-47de-8f8a-2957807a3a8d",
-      "name": "Embeddings OpenAI",
+      "name": "Nomic Embeddings",
       "credentials": {
         "openAiApi": {
           "id": "hNalDChhNUDtYG7T",
-          "name": "OpenAi account 4"
+          "name": "OpenAi account"
         }
       }
     },
@@ -280,17 +286,6 @@
         ]
       ]
     },
-    "Embeddings OpenAI": {
-      "ai_embedding": [
-        [
-          {
-            "node": "Supabase Vector Store",
-            "type": "ai_embedding",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Structured Output Parser": {
       "ai_outputParser": [
         [
@@ -318,6 +313,17 @@
           {
             "node": "Structured Output Parser",
             "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nomic Embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Supabase Vector Store",
+            "type": "ai_embedding",
             "index": 0
           }
         ]

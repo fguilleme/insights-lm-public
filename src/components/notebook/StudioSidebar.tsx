@@ -367,7 +367,7 @@ const StudioSidebar = ({
   const [isCreatingVoiceClone, setIsCreatingVoiceClone] = useState(false);
   const [voiceCloneProfiles, setVoiceCloneProfiles] = useState<VoiceCloneProfile[]>(() => loadStoredVoiceClones());
   const voiceCloneFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [selectedTextModel, setSelectedTextModel] = useState('ani-gemma4-12b:latest');
+  const [selectedTextModel, setSelectedTextModel] = useState('qwen4-35b-a3b-abliterated-ud-q4_k_xl');
   const [selectedDuration, setSelectedDuration] = useState('2');
   const [selectedVideoStyle, setSelectedVideoStyle] = useState('illustration');
   const [customVideoStyle, setCustomVideoStyle] = useState('Calligraphy chinoises');
@@ -908,13 +908,7 @@ const StudioSidebar = ({
   };
 
   const textModelOptions = [
-    { value: 'ani-gemma4-12b:latest', label: 'Ani Gemma 4 12B — défaut conseillé' },
-    { value: 'ani-gemma4-30b:latest', label: 'Ani Gemma 4 30B — qualité, plus lent' },
-    { value: 'qwen3:8b-q4_K_M', label: 'Qwen3 8B — rapide' },
-    { value: 'gemma4-uncensored:latest', label: 'Gemma 4 historique — lourd/lent' },
-    { value: 'qwythos:9b-q4', label: 'Qwythos 9B' },
-    { value: 'qwen3.6-uncensored-tools:latest', label: 'Qwen 3.6 tools — long contexte' },
-    { value: 'brianmatzelle/qwen3-coder-heretic:30b', label: 'Qwen3 Coder 30B — lourd' },
+    { value: 'qwen4-35b-a3b-abliterated-ud-q4_k_xl', label: 'PolyStrata · Qwen4 35B' },
   ];
 
   const videoStyleOptions = [

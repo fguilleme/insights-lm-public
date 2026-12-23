@@ -330,45 +330,55 @@
     },
     {
       "parameters": {
-        "model": "ani-gemma4-12b:latest",
+        "model": {
+          "__rl": true,
+          "value": "qwen4-35b-a3b-abliterated-ud-q4_k_xl",
+          "mode": "list",
+          "cachedResultName": "qwen4-35b-a3b-abliterated-ud-q4_k_xl"
+        },
         "options": {
-          "format": "json",
-          "numCtx": 8192,
-          "numPredict": 1000,
+          "maxTokens": 1000,
+          "responseFormat": "json_object",
           "temperature": 0
         }
       },
-      "type": "@n8n/n8n-nodes-langchain.lmOllama",
-      "typeVersion": 1,
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
       "position": [
         200,
         700
       ],
       "id": "53bca64c-212a-4f85-a34a-9fbb68cc6c45",
-      "name": "Ollama Model",
+      "name": "PolyStrata Chat Model",
       "credentials": {
-        "ollamaApi": {
-          "id": "QHz0rwHKElfjaqrz",
-          "name": "Ollama account"
+        "openAiApi": {
+          "id": "hNalDChhNUDtYG7T",
+          "name": "OpenAi account"
         }
       }
     },
     {
       "parameters": {
-        "model": "nomic-embed-text:latest"
+        "model": "nomic-embed-text",
+        "options": {
+          "batchSize": 1,
+          "encodingFormat": "float",
+          "stripNewLines": false,
+          "timeout": 60000
+        }
       },
-      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
-      "typeVersion": 1,
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
       "position": [
         1040,
         540
       ],
       "id": "0ca25f85-85fb-4a9a-8b1a-293b4bbc76a0",
-      "name": "Embeddings Ollama",
+      "name": "Nomic Embeddings",
       "credentials": {
-        "ollamaApi": {
-          "id": "QHz0rwHKElfjaqrz",
-          "name": "Ollama account"
+        "openAiApi": {
+          "id": "hNalDChhNUDtYG7T",
+          "name": "OpenAi account"
         }
       }
     },
@@ -524,7 +534,18 @@
         ]
       ]
     },
-    "Ollama Model": {
+    "Parse French JSON": {
+      "main": [
+        [
+          {
+            "node": "Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PolyStrata Chat Model": {
       "ai_languageModel": [
         [
           {
@@ -540,23 +561,12 @@
         ]
       ]
     },
-    "Embeddings Ollama": {
+    "Nomic Embeddings": {
       "ai_embedding": [
         [
           {
             "node": "Supabase Vector Store",
             "type": "ai_embedding",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Parse French JSON": {
-      "main": [
-        [
-          {
-            "node": "Supabase",
-            "type": "main",
             "index": 0
           }
         ]
